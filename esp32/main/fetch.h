@@ -20,6 +20,9 @@ typedef enum {
 typedef struct {
     const char *accept;     /* Accept header; NULL or "" = none */
     const char *refuse;     /* content types to refuse (see fetch_type_refused) */
+    const uint8_t *post;    /* a POST body (NULL: GET) ... */
+    size_t post_len;
+    const char *post_type;  /* ... and its Content-Type */
 } fetch_opts_t;
 
 typedef struct {
@@ -31,8 +34,9 @@ typedef struct {
     const char *url;        /* final address after redirects (valid until the next fetch) */
 } fetch_result_t;
 
-/* GET url (http:// or https://; no scheme means http://), following up to
- * 5 redirects, into buf. A content type matching opts->refuse stops before
+/* GET url (http:// or https://; no scheme means http://), or POST it when
+ * opts->post is set, following up to 5 redirects (a 303 turns a POST into a
+ * GET, as 8TML 1 says; the others keep it), into buf. A content type matching opts->refuse stops before
  * the body is read (FETCH_ERR_REFUSED, msg = the type). On failure res->err
  * says why and msg gets a short reason. opts may be NULL. */
 esp_err_t fetch_get(const char *url, const fetch_opts_t *opts, uint8_t *buf, size_t cap,

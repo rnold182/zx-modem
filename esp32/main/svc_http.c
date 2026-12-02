@@ -12,6 +12,11 @@
  *    flags bit 1: one reply instead: body (type 0) whose data is
  *       [final url] 0 [content type] 0 [body], all within max. Every reply
  *       costs two tape blocks of ~2 s pilot each, so this saves two.
+ * P: [flags][max lo][max hi][method][url] 0 [accept] 0 [refuse] 0 [data]
+ *    sends a form (firmware 0.9): the data (already encoded by the client,
+ *    application/x-www-form-urlencoded) goes after the address for method
+ *    0 (GET: "?" or "&" if it has a query), or as the body for method 1
+ *    (POST). The replies are G's.
  */
 #include <stdio.h>
 #include <string.h>
@@ -24,6 +29,8 @@
 
 enum { HTTP_FLAG_ASCII = 0x01, HTTP_FLAG_ONE = 0x02 };
 enum { ERR_NO_WIFI = 1, ERR_BAD_REQUEST = 7 };
+enum { METHOD_GET = 0, METHOD_POST = 1 };
+#define FORM_TYPE "application/x-www-form-urlencoded"
 
 static const char *TAG = "http";
 
@@ -49,10 +56,12 @@ static bool is_absolute(const char *url)
     return strncasecmp(url, "http://", 7) == 0 || strncasecmp(url, "https://", 8) == 0;
 }
 
-static void http_get(const uint8_t *a, size_t n)
+/* G (form = false) and P (form = true): the request's arguments in a, n. */
+static void http_fetch(const uint8_t *a, size_t n, bool form)
 {
-    char url[300], accept[80], refuse[120], msg[64];
-    const uint8_t *p = a + 3, *end = a + n;
+    static char url[4200];              /* a GET form's address with its data */
+    char accept[80], refuse[120], msg[64];
+    const uint8_t *p = a + (form ? 4 : 3), *end = a + n;
     uint8_t info[300 + 1 + sizeof ((fetch_result_t *)0)->ctype];
     fetch_result_t res;
     fetch_opts_t opts = { .accept = accept, .refuse = refuse };
@@ -60,11 +69,28 @@ static void http_get(const uint8_t *a, size_t n)
     size_t max, len, cap, ul, tl;
     uint8_t flags, *body = fetch_buffer(&cap);
 
-    if (n < 4 || !take_field(&p, end, url, sizeof url) ||
+    if (n < (form ? 5u : 4u) || !take_field(&p, end, url, 300) ||
         !take_field(&p, end, accept, sizeof accept) ||
         !take_field(&p, end, refuse, sizeof refuse)) {
         link_send_error_code(ERR_BAD_REQUEST, "Bad request");
         return;
+    }
+    if (form) {                         /* the rest is the form's data */
+        size_t dl = (size_t)(end - p);
+        if (a[3] == METHOD_POST) {
+            opts.post = p;
+            opts.post_len = dl;
+            opts.post_type = FORM_TYPE;
+        } else if (dl) {
+            size_t ul0 = strlen(url);
+            if (ul0 + 1 + dl >= sizeof url) {
+                link_send_error_code(FETCH_ERR_ADDRESS, "Form too long");
+                return;
+            }
+            url[ul0] = strchr(url, '?') ? '&' : '?';
+            memcpy(url + ul0 + 1, p, dl);
+            url[ul0 + 1 + dl] = 0;
+        }
     }
     flags = a[0];
     max = a[1] | a[2] << 8;
@@ -77,7 +103,8 @@ static void http_get(const uint8_t *a, size_t n)
         link_send_error_code(ERR_NO_WIFI, "No Wi-Fi");
         return;
     }
-    ESP_LOGI(TAG, "G %s (accept '%s', refuse '%s', max %u)", url, accept, refuse, (unsigned)max);
+    ESP_LOGI(TAG, "%s %s (accept '%s', refuse '%s', max %u)",
+             !form ? "G" : opts.post ? "P post" : "P get", url, accept, refuse, (unsigned)max);
     if (fetch_get(url, &opts, body, cap, &res, msg, sizeof msg) != ESP_OK) {
         /* a refused type keeps the server's status: a 404 sent as an HTML
          * page is a 404 to the reader, not a type problem */
@@ -128,7 +155,9 @@ static void http_get(const uint8_t *a, size_t n)
 void svc_http(uint8_t cmd, const uint8_t *args, size_t nargs)
 {
     if (cmd == 'G')
-        http_get(args, nargs);
+        http_fetch(args, nargs, false);
+    else if (cmd == 'P')
+        http_fetch(args, nargs, true);
     else
         link_send_error("Unknown request");
 }

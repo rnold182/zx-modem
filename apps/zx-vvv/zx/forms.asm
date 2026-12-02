@@ -35,6 +35,7 @@ FT_RESET	equ	8
 CAP_MAX		equ	30		; label characters kept while counting
 BOX_INNER	equ	WIDTH-2		; the widest box: 30 between [ ]
 NUM_CAP		equ	9999		; max= and rows= stop here
+SEL_VAL		equ	80		; a chosen option's value kept for sending
 FK_TEXT		equ	1		; value store record kinds: typed text,
 FK_ON		equ	2		;   on/off (check, radio),
 FK_SEL		equ	3		;   the chosen option (select)
@@ -978,6 +979,7 @@ sel_scan:
 	xor	a
 	ld	(sel_long),a
 	ld	(sel_nlen),a
+	ld	(sel_vlen),a
 	ld	(sel_idx),a
 	ld	hl,0
 	ld	(sel_first),hl
@@ -1058,6 +1060,23 @@ sel_scan:
 	call	src_next
 	call	line_rstrip
 	call	option_label
+	ld	a,(tk_s)		; its value (what a form sends), from the
+	ld	l,a			; token option_label read
+	ld	h,linebuf>>8
+	ld	a,(tk_e)
+	sub	l
+	cp	SEL_VAL+1
+	jr	c,.vl
+	ld	a,SEL_VAL
+.vl:
+	ld	(sel_vlen),a
+	ld	c,a
+	ld	b,0
+	ld	de,sel_val
+	or	a
+	jr	z,.vz
+	ldir
+.vz:
 	call	label_count
 	ld	hl,(lab_len)
 	ld	a,h
@@ -1397,6 +1416,8 @@ sel_idx:	db	0			; the options counted so far
 sel_pick:	db	0			; the reader's choice (0xFF: none)
 sel_pidx:	db	0			; the first "+" option's index
 sel_cidx:	db	0			; the chosen option's index
+sel_vlen:	db	0			; its value (0: no options)
+sel_val:	ds	SEL_VAL
 sel_picked:	dw	0			; its line
 cur_on:		db	0			; field_state's answer
 cur_vp:		dw	0

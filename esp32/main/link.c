@@ -19,7 +19,7 @@
 #include "translit.h"
 #include "link.h"
 
-#define REQ_MAX       322           /* flag + 320 payload + checksum */
+#define REQ_MAX       4098          /* flag + 4096 payload + checksum (a form) */
 #define CHUNK_MAX    0xFFFF        /* a reply is one chunk (the header's 16-bit length) */
 #define ECHO_GUARD_MS 300           /* receiver stays off a little after TX */
 

@@ -24,6 +24,8 @@
  *                never misbehaves, and the screen is saved when the keys run
  *                out; ~E ENTER, ~C CAPS+1, ~X CAPS+3, ~D CAPS+0, ~L ~R CAPS+5/8,
  *                ~U ~W CAPS+7/6, anything else as it is)
+ *                [--requests FILE]   (every request zx-vvv makes, one per line:
+ *                "G url" or "P get|post url data")
  *   zxfuzz fuzz  CORPUS_DIR COUNT SEED OUT_DIR
  *   zxfuzz render PAGE OUT.scr       (every screen of the page, 6912 bytes each)
  * Files: --rom (default Fuse's 48.rom), --build DIR (zxmenu.tap, vvv.bin,
@@ -79,6 +81,7 @@ static int verbose;
 static const char *script;          /* --keys: the keys, in order */
 static const char *dump_path;       /* --dump: the screen when they run out */
 static int dumped;
+static const char *req_path;        /* --requests: each request, as text */
 
 /* zx-vvv symbols */
 static uint16_t sym_page_buf, sym_code_end, sym_screens, sym_page_no, sym_show_page,
@@ -405,14 +408,14 @@ static uint8_t next_key(void)
 
 /* The modem's reply to a request in memory at HL, BC bytes, loaded at IX,
  * at most DE bytes. */
-static uint8_t req_buf[512];                         /* the last request */
+static uint8_t req_buf[4200];                        /* the last request */
 static unsigned req_len;
 
 static void modem_request(void)
 {
     uint16_t hl = cpu.hl, bc = cpu.bc;
 
-    if (hl < 0x5B00 || (unsigned)hl + bc > APP_END || bc > 320 || bc < 5)   /* docs/link-protocol.md: 320 */
+    if (hl < 0x5B00 || (unsigned)hl + bc > APP_END || bc > 4096 || bc < 5)  /* docs/link-protocol.md: 4096 */
         fail("link_request from %04X, %u bytes", hl, bc);
     req_len = bc < sizeof req_buf ? bc : sizeof req_buf - 1;
     memcpy(req_buf, mem + hl, req_len);
@@ -429,12 +432,33 @@ static void modem_reply(void)
     long body_len = 0;
     char url[300];
 
-    /* the request: 01 'G' flags max:2 url 0 accept 0 refuse */
-    if (req_len < 5 || req_buf[0] != 0x01 || req_buf[1] != 'G')
-        fail("link_receive without an http G request");
-    for (i = 0; i < sizeof url - 1 && 5 + i < req_len && req_buf[5 + i]; i++)
-        url[i] = (char)req_buf[5 + i];
+    /* the request: 01 'G' flags max:2 url 0 accept 0 refuse, or a form's
+     * 01 'P' flags max:2 method url 0 accept 0 refuse 0 data */
+    unsigned at = 5;
+    if (req_len < 5 || req_buf[0] != 0x01 || (req_buf[1] != 'G' && req_buf[1] != 'P'))
+        fail("link_receive without an http G or P request");
+    if (req_buf[1] == 'P')
+        at = 6;
+    for (i = 0; i < sizeof url - 1 && at + i < req_len && req_buf[at + i]; i++)
+        url[i] = (char)req_buf[at + i];
     url[i] = 0;
+    if (req_path) {                                  /* --requests: note it */
+        FILE *f = fopen(req_path, "ab");
+        if (f) {
+            if (req_buf[1] == 'G') {
+                fprintf(f, "G %s\n", url);
+            } else {
+                unsigned q = at + i + 1, zeros = 0;  /* past url, accept, refuse */
+                while (q < req_len && zeros < 2)
+                    if (req_buf[q++] == 0)
+                        zeros++;
+                fprintf(f, "P %s %s ", req_buf[5] ? "post" : "get", url);
+                fwrite(req_buf + q, 1, req_len > q ? req_len - q : 0, f);
+                fputc('\n', f);
+            }
+            fclose(f);
+        }
+    }
     max = req_buf[3] | (req_buf[4] << 8);
     is_sheet = strlen(url) > 4 && !strcmp(url + strlen(url) - 4, ".8ss");
     log_v("  request %s%s (max %u, into %04X, %u bytes)\n", url, is_sheet ? " [sheet]" : "",
@@ -469,8 +493,21 @@ static void modem_reply(void)
     default: break;
     }
     if (!nc && type != 1) {
-        /* url 0 type 0 body: the final address is the asked one, sometimes not */
+        /* url 0 type 0 body: the final address is the asked one, sometimes not
+         * (a GET form's: with its data, as the modem builds it) */
         const char *fin = url;
+        static char getu[4400];
+        if (req_buf[1] == 'P' && req_buf[5] == 0) {
+            unsigned q = at + (unsigned)strlen(url) + 1, zeros = 0;
+            while (q < req_len && zeros < 2)
+                if (req_buf[q++] == 0)
+                    zeros++;
+            if (q < req_len) {
+                snprintf(getu, sizeof getu, "%s%c%.*s", url, strchr(url, '?') ? '&' : '?',
+                         (int)(req_len - q), (const char *)req_buf + q);
+                fin = getu;
+            }
+        }
         static char odd[300];
         switch (script ? 99 : rn(16)) {
         case 0: fin = "https://t8wn.com/@x/"; break;
@@ -956,6 +993,8 @@ int main(int argc, char **argv)
             sheet = argv[++i];
         else if (!strcmp(argv[i], "--keys") && i + 1 < argc)
             script = argv[++i];
+        else if (!strcmp(argv[i], "--requests") && i + 1 < argc)
+            req_path = argv[++i];
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc)
             dump_path = argv[++i];
         else if (!strcmp(argv[i], "--seed") && i + 1 < argc)

@@ -19,7 +19,7 @@
 
 #define MAX_REDIRECTS 5
 #define TIMEOUT_MS    30000
-#define URL_MAX       512
+#define URL_MAX       4096          /* a GET form's data rides on the address */
 #define BODY_MAX      (32 * 1024)   /* UTF-8 as fetched; shrinks to ASCII */
 
 static const char *TAG = "fetch";
@@ -103,6 +103,8 @@ esp_err_t fetch_get(const char *url, const fetch_opts_t *opts, uint8_t *buf, siz
     else
         snprintf(cur, sizeof cur, "http://%s", url);    /* a typed host/path */
 
+    bool post = opts && opts->post;
+
     for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
         esp_http_client_config_t cfg = {
             .url = cur,
@@ -122,8 +124,16 @@ esp_err_t fetch_get(const char *url, const fetch_opts_t *opts, uint8_t *buf, siz
         if (opts && opts->accept && *opts->accept)
             esp_http_client_set_header(c, "Accept", opts->accept);
         res->ctype[0] = 0;
-        ESP_LOGI(TAG, "GET %s", cur);
-        err = esp_http_client_open(c, 0);
+        if (post) {
+            esp_http_client_set_method(c, HTTP_METHOD_POST);
+            esp_http_client_set_header(c, "Content-Type",
+                                       opts->post_type ? opts->post_type : "application/octet-stream");
+        }
+        ESP_LOGI(TAG, "%s %s", post ? "POST" : "GET", cur);
+        err = esp_http_client_open(c, post ? (int)opts->post_len : 0);
+        if (err == ESP_OK && post && opts->post_len &&
+            esp_http_client_write(c, (const char *)opts->post, (int)opts->post_len) < 0)
+            err = ESP_FAIL;
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "open failed: %s", esp_err_to_name(err));
             esp_http_client_cleanup(c);
@@ -152,6 +162,8 @@ esp_err_t fetch_get(const char *url, const fetch_opts_t *opts, uint8_t *buf, siz
                 esp_http_client_get_url(c, cur, sizeof cur) == ESP_OK) {
                 ESP_LOGI(TAG, "%d -> %s", res->status, cur);
                 esp_http_client_cleanup(c);
+                if (res->status == 303)
+                    post = false;           /* "see other": fetched with GET */
                 continue;
             }
             /* No usable Location: the redirect itself is the answer. */

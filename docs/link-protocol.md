@@ -134,8 +134,8 @@ system `O <id>`. Ids are permanent.
 
 ### 5.1 Requests (client -> modem)
 
-One block, flag `0x80`, payload at most 320 bytes (300 before firmware
-0.7):
+One block, flag `0x80`, payload at most 4096 bytes (320 before firmware
+0.9, 300 before 0.7; a form's data needs the room):
 
 ```
 [service:1] [command:1] [arguments...]
@@ -274,7 +274,7 @@ take, what to ask for and what an address means stay the client's decisions.
 |---|---|---|
 | `G` | `[flags] [max:2 LE] [url] 0 [accept] 0 [refuse]` | `url-info` (type 3), then `body` (type 0); or `error` |
 | `C` | `[chunk]` | *(planned)* the last body again, from chunk n |
-| `P` | | *(planned)* POST a form |
+| `P` | `[flags] [max:2 LE] [method] [url] 0 [accept] 0 [refuse] 0 [data]` | as `G` (firmware 0.9) |
 
 **`G` arguments:**
 
@@ -292,6 +292,21 @@ take, what to ask for and what an address means stay the client's decisions.
   refuses every type that starts with it (`image/`); any other must match
   the whole type. Case and parameters (`; charset=...`) are ignored. Empty =
   take anything.
+
+**`P` arguments** (send a form, firmware 0.9): `flags`, `max`, `url`, `accept`
+and `refuse` as for `G`, plus:
+
+- `method`: 0 = GET: the modem puts `data` after the address, with `?`, or
+  with `&` if the address already has a query. 1 = POST: `data` is the body,
+  sent with `Content-Type: application/x-www-form-urlencoded` and its
+  `Content-Length`. Others: as 0.
+- `data`: the rest of the request, sent as it is (the client has encoded
+  it: `name=value` pairs joined with `&`, space as `+`, other bytes as
+  `%XX`). It may be empty.
+
+The replies are `G`'s. After a POST, a 303 redirect is followed with GET;
+the other redirects keep POST (8TML 1). A GET address longer than 4 KB is
+refused with error 2.
 
 **What the modem does:** it follows redirects (301, 302, 303, 307, 308; up to
 5; a relative `Location` is resolved against the address that sent it),

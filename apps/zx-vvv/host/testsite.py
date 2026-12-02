@@ -24,7 +24,7 @@ import socket
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -69,9 +69,60 @@ FORMS = page(
     '* [Every field](fields.8tml): every type, odd options, 2 screens',
     '* [A small form](form.8tml): a text field and a button',
     "* [The spec's guestbook](guestbook.8tml): if the spec is here",
+    '* [Send a form](send.8tml): GET and POST, every field type; the',
+    '  echo page shows what arrived',
     '',
     '[Home](/index.8tml)',
 )
+
+SEND = page(
+    'Send a form',
+    '# Send a form (M8c)',
+    '',
+    'Fill in, then a button. The echo page lists what the server got.',
+    '',
+    ':::form post echo',
+    '## POST',
+    '? text name max=20 Name',
+    '? password pw max=16 Pw',
+    '? area msg rows=2 Message',
+    '? check news value=yes News',
+    '? radio mach value=zx checked ZX',
+    '? radio mach value=c64 C64',
+    '? select grp Group',
+    '+ v8 V8 Crew',
+    '- other Other',
+    '? hidden token value=a81f',
+    '? submit go value=post Send by POST',
+    '? reset r Start over',
+    ':::',
+    '',
+    ':::form get echo?from=get',
+    '## GET',
+    '? text q Search',
+    '? password p Pw',
+    '? submit go value=get Send by GET',
+    ':::',
+    '',
+    'GET with a password: B from the echo page skips it (not in the',
+    'history), so the password is not kept.',
+    '',
+    '[Forms](/forms/index.8tml)',
+)
+
+
+def echo(method, query, body):
+    """What the server got, as an 8TML page."""
+    lines = ['# Echo', '', f'Method: {method}', '']
+    pairs = parse_qsl(query, keep_blank_values=True) + parse_qsl(body, keep_blank_values=True)
+    for k, v in pairs:
+        v = v.replace('\r\n', '<br>').replace('\n', '<br>')
+        lines.append(f'* {k} = [{v}]'.replace('[', '\\[').replace(']', '\\]'))
+    if not pairs:
+        lines.append('(no fields)')
+    lines += ['', 'Raw:', '```', (query + ('&' if query and body else '') + body)[:96], '```', '',
+              '[Again](send.8tml)']
+    return page('Echo', *lines)
 
 TYPES = page(
     'Content types',
@@ -174,6 +225,10 @@ class Handler(BaseHTTPRequestHandler):
         self.note = f'{status} -> {location}'
 
     def do_GET(self):
+        self.get()
+        self.log_done()
+
+    def get(self):
         self.note = ''
         u = urlsplit(self.path)
         p = u.path
@@ -182,6 +237,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, HOME)
         elif p in ('/forms/', '/forms/index.8tml'):
             self.send(200, FORMS)
+        elif p == '/forms/send.8tml':
+            self.send(200, SEND)
+        elif p == '/forms/echo' or (p.startswith('/forms/') and u.query):
+            self.send(200, echo('GET to ' + p, u.query, ''))
         elif p.startswith('/forms/') and p[7:] in FORM_PAGES:
             try:
                 with open(FORM_PAGES[p[7:]], 'rb') as f:
@@ -271,8 +330,25 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send(404, landed('Unknown page', self.path, 'FAIL: no such test page.'))
 
+    def do_POST(self):
+        self.note = ''
+        u = urlsplit(self.path)
+        n = int(self.headers.get('Content-Length') or 0)
+        body = self.rfile.read(n).decode('latin-1') if n else ''
+        if u.path.startswith('/forms/'):    # any form here (the spec's guestbook too)
+            self.send(200, echo('POST to ' + u.path + ' (' +
+                                (self.headers.get('Content-Type') or 'no type') + ')', u.query, body))
+            self.note += f'  body: {body[:100]}'
+        else:
+            self.send(404, page('Not here', '# Not here', '', 'Forms go to /forms/...'))
+        self.log_done()
+
     def log_message(self, fmt, *args):
+        pass                                # (log_done prints the line, with the outcome)
+
+    def log_done(self):
         sys.stdout.write(f'{self.client_address[0]}  {self.requestline}  ->  {getattr(self, "note", "")}\n')
+        sys.stdout.flush()
 
 
 def my_address():

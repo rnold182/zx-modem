@@ -1,0 +1,12 @@
+---
+8tml: 1
+title: Get
+case: mixed
+---
+A GET form with a password (formtest.py).
+
+:::form get find?x=1
+? text q Query
+? password pw Pw
+? submit go value="Find it" Find
+:::

@@ -449,6 +449,14 @@ fetch_url:
 	call	status_loading
 	ld	hl,PAGE_MAX
 	call	send_get
+	; fall through
+
+; fetch_reply: the reply to a page request just sent (G, or a form's P).
+fetch_reply:
+	ld	a,(next_nohist)		; a GET form with a password: the page
+	ld	(fr_nohist),a		; it gets isn't kept in the history
+	xor	a
+	ld	(next_nohist),a
 	; One reply: [final address] 0 [type] 0 [page], straight into the page
 	; buffer. Only a page replaces the page: an error reply (short) lands
 	; on its first bytes, so they are saved first and put back.
@@ -492,6 +500,8 @@ fetch_url:
 	ld	(hl),0
 	ld	(rx_end),hl
 	call	hist_on_success
+	ld	a,(fr_nohist)
+	ld	(pg_nohist),a
 	ld	hl,page_buf		; the final address
 	ld	de,cur_url
 	ld	b,URL_MAX
@@ -1677,6 +1687,9 @@ hist_on_success:
 	ret	z
 	cp	NAV_BACK
 	jp	z,hist_drop
+	ld	a,(pg_nohist)		; its address holds a password (spec 7.5)
+	or	a
+	ret	nz
 	ld	a,(cur_url)
 	or	a
 	ret	z			; nothing shown yet
@@ -1860,6 +1873,9 @@ page_no:	dw	0
 focus:		dw	0xFFFF			; the focused link's number (0xFFFF: none)
 fbest:		dw	0
 dm_link:	dw	0
+next_nohist:	db	0			; the next page isn't for the history
+fr_nohist:	db	0
+pg_nohist:	db	0			; this page isn't
 found_field:	db	0			; the focused one is a form field
 rh_link:	dw	0			; run_has: the link looked for
 find_no:	dw	0

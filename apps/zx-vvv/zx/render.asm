@@ -1193,6 +1193,9 @@ render_body:
 	set	F_FORM,(hl)
 	ld	hl,fm_no		; (counted in a forms pass)
 	inc	(hl)
+	ld	a,(mode)		; a forms pass: the program sees the
+	cp	MODE_FORMS		; form line (method, address)
+	call	z,form_open
 	jp	.loop
 .skip:
 	call	src_next

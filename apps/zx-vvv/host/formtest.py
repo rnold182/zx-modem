@@ -1,4 +1,4 @@
-r"""zx-vvv's form fields in use (M8b), checked against the 8TML reference.
+r"""zx-vvv's forms in use (M8b) and sent (M8c), checked against the reference.
 
 Each case drives zx-vvv's real code (zxfuzz in an emulated 48K) with a key
 script on testpages/forms/use.8tml, takes the screen, and compares its text
@@ -9,6 +9,11 @@ value=abc on it, ticking a box like `checked`, choosing an option like a
 area empty), so those rows are given here.
 
     python apps/zx-vvv/host/formtest.py [--build build]
+
+Sending (M8c): zxfuzz notes every request zx-vvv makes; the form's P
+request must hold exactly the encoded data (application/x-www-form-
+urlencoded, page order), and a page reached through a GET form with a
+password must not be kept in the history.
 
 Key scripts: ~E ENTER, ~C CAPS+1, ~X CAPS+3, ~D CAPS+0 (delete), ~L ~R
 CAPS+5/8; anything else as typed. The focus order on the page: 1 Name,
@@ -27,6 +32,8 @@ import difftest  # noqa: E402  (reference rendering, screen decoding)
 import zxscreen  # noqa: E402
 
 PAGE = os.path.join(ROOT, 'apps', 'zx-vvv', 'testpages', 'forms', 'use.8tml')
+GET_PAGE = os.path.join(ROOT, 'apps', 'zx-vvv', 'testpages', 'forms', 'get.8tml')
+HOME = 'https://t8wn.com/index.8tml'      # where zxfuzz serves the page
 
 
 def focus(n):
@@ -78,6 +85,34 @@ CASES = [
     ('area: a long line wraps', focus(7) + '~E' + 'x' * 35 + '~C', [],
      {0: box('x' * 30), 1: box('x' * 5)}),
 ]
+
+
+# Sending: (name, page, keys, the requests made, in order)
+SENDS = [
+    ("send: the page's values", PAGE, focus(9) + '~E',
+     ['G ' + HOME, 'G https://t8wn.com/site.8ss',
+      'P post https://t8wn.com/f t=&p=&r=1&s=b&m=&go=']),
+    ('send: every field changed', PAGE,
+     focus(1) + '~Ea b&c~E' + '6~Epw~E' + '6~E' + '66~E' + '6~E6~E' + '6~Ex~Ey~C' + '66~E',
+     ['G ' + HOME, 'G https://t8wn.com/site.8ss',
+      'P post https://t8wn.com/f t=a+b%26c&p=pw&c=on&r=2&s=c&m=x%0D%0Ay&go=']),
+    ('send: GET, its page not in the history (password)', GET_PAGE,
+     focus(1) + '~Ezx 1~E6~Es&c~E6~E' + 'h' + 'B',
+     ['G ' + HOME, 'G https://t8wn.com/site.8ss',
+      'P get https://t8wn.com/find?x=1 q=zx+1&pw=s%26c&go=Find+it',
+      'G ' + HOME,            # H
+      'G ' + HOME]),          # B: the form's page, not find?...&pw=...
+]
+
+
+def requests_of(page, keys, build):
+    with tempfile.TemporaryDirectory() as tmp:
+        log = os.path.join(tmp, 'requests.txt')
+        out = subprocess.run([os.path.join(build, 'host', 'zxfuzz'), '--build', build, 'run', page,
+                              '--keys', keys, '--requests', log], capture_output=True, text=True)
+        if not out.stdout.startswith('ok'):
+            return None, (out.stdout + out.stderr).strip()
+        return open(log, encoding='latin-1').read().split('\n')[:-1], None
 
 
 def expected(changes, area_rows):
@@ -132,7 +167,19 @@ def main(argv):
                 w = want[i] if i < len(want) else '<none>'
                 if g != w:
                     print(f'        row {i + 1}: want |{w}|\n                got  |{g}|')
-    print(f'{len(CASES) - bad}/{len(CASES)} cases pass')
+    for name, page, keys, want in SENDS:
+        got, err = requests_of(page, keys, build)
+        if got == want:
+            print(f'ok    {name}')
+            continue
+        bad += 1
+        print(f'FAIL  {name}  (keys {keys})' + (f': {err}' if err else ''))
+        for w in want:
+            print(f'        want |{w}|')
+        for g in got or []:
+            print(f'        got  |{g}|')
+    n = len(CASES) + len(SENDS)
+    print(f'{n - bad}/{n} cases pass')
     return 1 if bad else 0
 
 
