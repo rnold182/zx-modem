@@ -790,6 +790,18 @@ row_emit:
 	ld	(re_prev),a
 	ld	hl,rowbuf
 	ld	(re_ptr),hl
+	ld	a,(partial)		; a partial redraw: only the marked rows
+	or	a			; are drawn; the others only note their
+	ld	a,1			; links (the runs are made again)
+	jr	z,.mark
+	ld	a,(dr_row)
+	ld	e,a
+	ld	d,0
+	ld	hl,dirty
+	add	hl,de
+	ld	a,(hl)
+.mark:
+	ld	(re_draw),a
 .c:
 	ld	a,(re_col)
 	ld	hl,row_len
@@ -807,7 +819,9 @@ row_emit:
 	ld	(re_id),a
 	ld	a,(dr_row)
 	ld	b,a
-	call	put_cell
+	ld	a,(re_draw)
+	or	a
+	call	nz,put_cell
 	call	note_link
 	ld	hl,re_col
 	inc	(hl)
@@ -2722,6 +2736,9 @@ base_links:	dw	0			; links before the drawn screen's first block
 run_n:		db	0			; link runs on the screen
 run_last:	dw	0
 re_col:		db	0
+re_draw:	db	0			; this row is drawn
+partial:	db	0			; draw only the rows marked in dirty
+dirty:		ds	24			; per screen row: 1 = draw it again
 re_prev:	db	0
 re_id:		db	0
 re_ptr:		dw	0

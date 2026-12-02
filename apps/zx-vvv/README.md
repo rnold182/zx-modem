@@ -143,8 +143,11 @@ never take the keyboard focus: the PC stays usable while they run.
   accents, chunked and connection-close bodies, a page too big, a server
   too slow, unreachable hosts, relative links of every form. It logs each
   request and its answer. HTTPS: the live T8wn site.
-- **Robustness (M6):** `powershell -File apps/zx-vvv/host/fuzztest.ps1`
-  (no Fuse; a few minutes on all cores). `zxfuzz` boots the real 48K ROM,
+- **Robustness (M6):** `powershell -File apps/zx-vvv/host/fuzztest.ps1 -Quick`
+  (no Fuse; a minute or two on all cores) after changes to the parser,
+  renderer, forms, stylesheets, history, addresses or memory layout; a long
+  run (`-Runs 100000 -Diff 1000`, about 40 minutes) when a milestone or a
+  release is finished. `zxfuzz` boots the real 48K ROM,
   loads the menu and `vvv.bin`, and runs zx-vvv as the menu does, playing
   the modem (pages, stylesheets, errors, broken and cut replies, odd final
   addresses) and the keyboard (links, screens, L, B, R, H, the address

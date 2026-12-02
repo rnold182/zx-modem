@@ -119,6 +119,7 @@ static char failure[256];
 static uint16_t trace[64];         /* the last instruction addresses */
 static unsigned trace_n;
 static int checking;               /* 0 while booting */
+static unsigned long scr_writes;   /* writes to the screen bitmap (-v: per key) */
 
 static void fail(const char *fmt, ...)
 {
@@ -150,6 +151,8 @@ static void tick(void)
                 fail("write %02X to %04X", Z80_GET_DATA(pins), a);
             if (a >= 0x4000)
                 mem[a] = Z80_GET_DATA(pins);
+            if (a >= 0x4000 && a < 0x5800)
+                scr_writes++;
         }
     } else if (pins & Z80_IORQ) {
         if (pins & (Z80_M1 | Z80_RD)) {              /* IM 1; no keys, no tape */
@@ -517,7 +520,9 @@ static int run_to(uint16_t until)
             return 0;
         if (pc == API_WAIT_KEY || pc == API_GET_KEY) {
             uint8_t k = next_key();
-            log_v("key %d: %s%c (%d)\n", keys_sent, k < 32 ? "^" : "", k < 32 ? k + 64 : k, k);
+            log_v("  (%lu screen bytes drawn)\nkey %d: %s%c (%d)\n", scr_writes, keys_sent,
+                  k < 32 ? "^" : "", k < 32 ? k + 64 : k, k);
+            scr_writes = 0;
             cpu.a = k;
             since_key = tstates;
             jump(pop16());

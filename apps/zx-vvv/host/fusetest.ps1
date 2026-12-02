@@ -6,7 +6,9 @@
 # next page. For every page it checks:
 #   - the text of every screen against <name>.zx.txt (or .expect.txt),
 #   - every cell's colour and font against <name>.style.json,
-#   - screen 1 with the first link focused (6) against <name>.sel.json,
+#   - screen 1 with the first link focused (6) against <name>.sel.json;
+#     then 6 again against <name>.sel2.json and 7 back against .sel.json
+#     (a focus move redraws only the rows of the two links),
 #   - the L list against <name>.links.txt.
 # Screens are read back by host/tools/zxscreen.py. golden.py and
 # golden_style.py write the expected files.
@@ -97,6 +99,14 @@ for ($i = 0; $i -lt $Pages.Count; $i++) {
         Send-FuseKeyWait 0x36 | Out-Null
         Save-FuseScreen "$Shots\$name-sel.png"
         Check @('--compare-style', "$base.sel.json", "$Shots\$name-sel.png")
+        if (Test-Path "$base.sel2.json") {      # 6: the second; 7: back
+            Send-FuseKeyWait 0x36 | Out-Null
+            Save-FuseScreen "$Shots\$name-sel2.png"
+            Check @('--compare-style', "$base.sel2.json", "$Shots\$name-sel2.png")
+            Send-FuseKeyWait 0x37 | Out-Null
+            Save-FuseScreen "$Shots\$name-sel1.png"
+            Check @('--compare-style', "$base.sel.json", "$Shots\$name-sel1.png")
+        }
     }
     if ((Test-Path "$base.links.txt") -and (Get-Item "$base.links.txt").Length -gt 0) {
         Send-FuseKeyWait 0x4C | Out-Null      # L: the list of links

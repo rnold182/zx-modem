@@ -978,10 +978,23 @@ key_enter:
 	call	go_resolve
 	jp	main_loop
 
-; focus_set: focus link HL: highlight it, find its address, show it.
+; focus_set: focus link HL: find its address (for the status line and
+; ENTER), then draw again only the rows of the old focus and the new one,
+; so the rest of the screen doesn't flicker. Why it's exact: a focus move
+; never changes the layout, only how the two links' cells look (link-sel
+; may change colours, reverse, even the letters with "upper"), and the
+; rows are drawn by the same pass that draws the whole screen.
 focus_set:
+	push	hl
+	call	dirty_clear
+	ld	hl,(focus)
+	call	dirty_mark		; the old focus's rows
+	pop	hl
+	push	hl
+	call	dirty_mark		; the new one's
+	pop	hl
 	ld	(focus),hl
-	ld	(find_no),hl		; its address, for the status line and ENTER
+	ld	(find_no),hl
 	ld	hl,(page_no)
 	call	render_find
 	jr	c,.found
@@ -989,7 +1002,61 @@ focus_set:
 	ld	(found_url),a
 	ld	(found_field),a
 .found:
-	jp	show_page		; drawn again, the link in link-sel
+	; fall through
+
+; show_rows: draw again the rows marked in dirty (nothing else on the
+; screen changes), with the focus in link-sel; then the status line.
+show_rows:
+	ld	hl,(focus)
+	ld	(sel_link),hl
+	ld	a,1
+	ld	(partial),a
+	ld	hl,(page_no)
+	call	render_draw
+	xor	a
+	ld	(partial),a
+	ld	hl,(focus)
+	call	run_has
+	call	nc,focus_none
+	jp	show_status
+
+; dirty_clear: no rows marked.
+dirty_clear:
+	ld	hl,dirty
+	ld	b,24
+	xor	a
+.l:
+	ld	(hl),a
+	inc	hl
+	djnz	.l
+	ret
+
+; dirty_mark: mark the rows where link HL has runs on this screen.
+dirty_mark:
+	ld	(dm_link),hl
+	call	runs_start
+.l:
+	ret	z
+	push	bc
+	push	hl
+	ld	a,(dm_link)
+	cp	(hl)
+	jr	nz,.n
+	inc	hl
+	ld	a,(dm_link+1)
+	cp	(hl)
+	jr	nz,.n
+	inc	hl
+	ld	e,(hl)			; its row
+	ld	d,0
+	ld	hl,dirty
+	add	hl,de
+	ld	(hl),1
+.n:
+	pop	hl
+	pop	bc
+	call	runs_next
+	jr	.l
 
 ; focus_next: carry and HL = the first link on the screen after the focus
 ; (the first of all if none is focused).
@@ -1795,6 +1862,7 @@ page_end:	dw	page_buf
 page_no:	dw	0
 focus:		dw	0xFFFF			; the focused link's number (0xFFFF: none)
 fbest:		dw	0
+dm_link:	dw	0
 found_field:	db	0			; the focused one is a form field
 rh_link:	dw	0			; run_has: the link looked for
 find_no:	dw	0

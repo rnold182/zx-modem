@@ -5,6 +5,8 @@ For every test page this writes, next to the layout golden file:
                      as zx-vvv must draw it (rows as in .zx.txt)
   <name>.sel.json    screen 1 with the first link or field focused (only when
                      it is on screen 1): what moving the focus to it shows
+  <name>.sel2.json   the same with the second one focused (only when both
+                     are on screen 1): a move must put the first one back
   <name>.links.txt   the L list, if any: the page's links and form fields in
                      focus order (the reference's doc.focus), a link as its
                      address, a field as "[type] name"
@@ -116,14 +118,20 @@ def main(argv):
                 f.write(''.join(u + '\n' for u in links))
         elif os.path.exists(name + '.links.txt'):
             os.remove(name + '.links.txt')
-        sel = name + '.sel.json'
-        if os.path.exists(sel):
-            os.remove(sel)
+        sel, sel2 = name + '.sel.json', name + '.sel2.json'
+        for f in (sel, sel2):
+            if os.path.exists(f):
+                os.remove(f)
         if doc.focus and rows is not None:
             selrows, _ = rows_of(doc, page, doc.focus[0])
             first = next((i for i, (a, b) in enumerate(zip(rows, selrows)) if a != b), None)
             if first is not None and first < 22:
                 json.dump(selrows[:22], open(sel, 'w'), separators=(',', ':'))
+                if len(doc.focus) > 1:
+                    sel2rows, _ = rows_of(doc, page, doc.focus[1])
+                    changed = [i for i, (a, b) in enumerate(zip(rows, sel2rows)) if a != b]
+                    if changed and max(changed) < 22:
+                        json.dump(sel2rows[:22], open(sel2, 'w'), separators=(',', ':'))
     return 0
 
 
