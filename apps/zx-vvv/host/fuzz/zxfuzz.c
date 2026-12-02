@@ -20,6 +20,10 @@
  *   - asks the modem to load into memory outside the app's areas.
  *
  *   zxfuzz run   PAGE [--site SHEET] [--sheet SHEET] [--seed N] [-v]
+ *                [--keys KEYS --dump OUT.scr]   (a fixed key script: the modem
+ *                never misbehaves, and the screen is saved when the keys run
+ *                out; ~E ENTER, ~C CAPS+1, ~X CAPS+3, ~D CAPS+0, ~L ~R CAPS+5/8,
+ *                ~U ~W CAPS+7/6, anything else as it is)
  *   zxfuzz fuzz  CORPUS_DIR COUNT SEED OUT_DIR
  *   zxfuzz render PAGE OUT.scr       (every screen of the page, 6912 bytes each)
  * Files: --rom (default Fuse's 48.rom), --build DIR (zxmenu.tap, vvv.bin,
@@ -72,6 +76,9 @@ static uint8_t wok[65536];         /* 1 = may be written */
 static char build_dir[512] = "build";
 static char rom_path[512];
 static int verbose;
+static const char *script;          /* --keys: the keys, in order */
+static const char *dump_path;       /* --dump: the screen when they run out */
+static int dumped;
 
 /* zx-vvv symbols */
 static uint16_t sym_page_buf, sym_code_end, sym_screens, sym_page_no, sym_show_page,
@@ -348,13 +355,38 @@ static uint8_t next_key(void)
 {
     static const uint8_t browse[] = {
         '6', '7', K_DOWN, K_UP, '6', '6', '7', 'n', 'm', 'n', K_ENTER, 'b',
-        'l', 'r', 'h', '?', 'g', 'N', 'M', 'L', 'x', ' ', K_EDIT, '6', '7' };
+        'l', 'r', 'h', '?', 'g', 'N', 'M', 'L', 'x', ' ', K_EDIT, '6', '7',
+        K_CLEAR, K_DELETE, K_LEFT, K_RIGHT, K_ENTER, 'a' };   /* (the form editors) */
     static const uint8_t field[] = {
         'a', 'z', '/', '.', ':', '#', '@', '?', ' ', '~', K_LEFT, K_RIGHT, K_DELETE,
         K_CLEAR, K_ENTER, K_EDIT, K_LEFT, K_DELETE, '1', 'h' };
     uint8_t k;
 
     keys_sent++;
+    if (script) {                                    /* a fixed script */
+        if (*script) {
+            if (*script == '~' && script[1]) {
+                static const char esc[] = "ECXDLRUW";
+                static const uint8_t code[] = { K_ENTER, K_EDIT, K_CLEAR, K_DELETE,
+                                                K_LEFT, K_RIGHT, K_UP, K_DOWN };
+                const char *e = strchr(esc, script[1]);
+                script += 2;
+                return e ? code[e - esc] : '?';
+            }
+            return (uint8_t)*script++;
+        }
+        if (dump_path && !dumped) {                  /* the keys ran out: the screen */
+            FILE *f = fopen(dump_path, "wb");
+            if (f) {
+                fwrite(mem + 0x4000, 1, 6912, f);
+                fclose(f);
+            }
+            dumped = 1;
+        }
+        if (keys_sent > 4000)
+            return 'q';
+        return (keys_sent & 1) ? 'q' : K_EDIT;       /* then out, as below */
+    }
     if (keys_sent > MAX_KEYS)                        /* Q, or out of a field first */
         return (keys_sent & 1) ? 'q' : K_EDIT;
     if (in_field) {
@@ -416,7 +448,7 @@ static void modem_reply(void)
         int site = strstr(url, "/site.8ss") != NULL;
         body = site ? cur->site : cur->sheet;
         body_len = site ? cur->site_len : cur->sheet_len;
-        if (!body || rn(8) == 0) {
+        if (!body || (!script && rn(8) == 0)) {
             status = 404;
             body = (const uint8_t *)"Not found\n";
             body_len = 10;
@@ -424,10 +456,10 @@ static void modem_reply(void)
     } else {
         body = cur->page;
         body_len = cur->page_len;
-        if (rn(12) == 0)
+        if (!script && rn(12) == 0)
             status = 404;
     }
-    switch (rn(14)) {                                /* now and then: trouble */
+    switch (script ? 99 : rn(14)) {                  /* now and then: trouble */
     case 0:
         type = 1;
         n = (unsigned)snprintf((char *)data, sizeof data, "%cSomething went wrong", 1 + rn(8));
@@ -440,7 +472,7 @@ static void modem_reply(void)
         /* url 0 type 0 body: the final address is the asked one, sometimes not */
         const char *fin = url;
         static char odd[300];
-        switch (rn(16)) {
+        switch (script ? 99 : rn(16)) {
         case 0: fin = "https://t8wn.com/@x/"; break;
         case 1:
             memset(odd, 'a', 290);
@@ -922,6 +954,10 @@ int main(int argc, char **argv)
             site = argv[++i];
         else if (!strcmp(argv[i], "--sheet") && i + 1 < argc)
             sheet = argv[++i];
+        else if (!strcmp(argv[i], "--keys") && i + 1 < argc)
+            script = argv[++i];
+        else if (!strcmp(argv[i], "--dump") && i + 1 < argc)
+            dump_path = argv[++i];
         else if (!strcmp(argv[i], "--seed") && i + 1 < argc)
             seed = strtoull(argv[++i], NULL, 10);
         else if (na < 8)

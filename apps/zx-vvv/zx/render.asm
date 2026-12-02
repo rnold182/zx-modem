@@ -41,6 +41,7 @@ MODE_DRAW	equ	0
 MODE_MEASURE	equ	1
 MODE_FIND	equ	2		; find link find_no's address
 MODE_LIST	equ	3		; the link list (L)
+MODE_FORMS	equ	4		; every field to form_hook (forms.asm)
 NUM_MAX		equ	10		; digits of a list number
 
 ; Colours and style words come from the stylesheet cascade (style.asm):
@@ -701,6 +702,17 @@ render_abort:
 	ld	sp,(render_sp)
 	ret
 
+; render_forms: the whole page, every field (hidden ones too) to the
+; program's form_hook with fl_*, fld_id and fm_no (its form, from 1).
+; (Not between render_list and render_snap: render_list falls through.)
+render_forms:
+	ld	a,MODE_FORMS
+	ld	(mode),a
+	xor	a
+	ld	(fm_no),a
+	ld	hl,0
+	jp	render_snap
+
 ; snap_addr: HL = the address of bookmark HL (snaps + HL * 18).
 snap_addr:
 	add	hl,hl
@@ -1176,7 +1188,11 @@ render_body:
 	call	word_is
 	jr	nz,.skip
 	ld	hl,st_flags		; :::form (inside a form: ignored)
+	bit	F_FORM,(hl)
+	jp	nz,.loop
 	set	F_FORM,(hl)
+	ld	hl,fm_no		; (counted in a forms pass)
+	inc	(hl)
 	jp	.loop
 .skip:
 	call	src_next
@@ -2737,6 +2753,7 @@ run_n:		db	0			; link runs on the screen
 run_last:	dw	0
 re_col:		db	0
 re_draw:	db	0			; this row is drawn
+fm_no:		db	0			; forms so far (render_forms)
 partial:	db	0			; draw only the rows marked in dirty
 dirty:		ds	24			; per screen row: 1 = draw it again
 re_prev:	db	0

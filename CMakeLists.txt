@@ -82,7 +82,7 @@ if(SJASMPLUS)
                 --lst=vvv.lst --sym=vvv.sym ${VVV_DIR}/zx/vvv.asm
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
         DEPENDS ${VVV_DIR}/zx/vvv.asm ${VVV_DIR}/zx/url.asm ${VVV_DIR}/zx/render.asm
-                ${VVV_DIR}/zx/style.asm ${VVV_DIR}/zx/forms.asm ${ZX_LIB_SRCS}
+                ${VVV_DIR}/zx/style.asm ${VVV_DIR}/zx/forms.asm ${VVV_DIR}/zx/formui.asm ${ZX_LIB_SRCS}
         COMMENT "Assembling apps/zx-vvv -> vvv.bin"
         VERBATIM)
     add_custom_command(

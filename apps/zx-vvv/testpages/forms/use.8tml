@@ -1,0 +1,21 @@
+---
+8tml: 1
+title: Use
+case: mixed
+---
+Fields to fill in (formtest.py).
+
+:::form post /f
+? text t max=12 Name
+? password p Pw
+? check c Tick
+? radio r value=1 checked One
+? radio r value=2 Two
+? select s Pick
+- a Apple
++ b Banana
+- c Cherry
+? area m rows=2 Note
+? reset rs Clear
+? submit go Go
+:::

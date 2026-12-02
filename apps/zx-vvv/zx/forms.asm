@@ -16,6 +16,12 @@
 ;
 ; The form state lives in st_flags (F_FORM, F_SELECT), so a bookmark that
 ; starts a screen inside a form knows it.
+;
+; M8b: what the reader changes is kept in the value store, records after
+; the page in the page buffer (fs_*), keyed by the field's number; drawing
+; a field looks there first (field_state). A forms pass (render_forms,
+; MODE_FORMS) walks the whole page and shows the program every field with
+; its form's number (form_hook): radio groups and reset use it.
 
 FT_TEXT		equ	0		; field types, in ft_names order
 FT_PASSWORD	equ	1
@@ -29,6 +35,9 @@ FT_RESET	equ	8
 CAP_MAX		equ	30		; label characters kept while counting
 BOX_INNER	equ	WIDTH-2		; the widest box: 30 between [ ]
 NUM_CAP		equ	9999		; max= and rows= stop here
+FK_TEXT		equ	1		; value store record kinds: typed text,
+FK_ON		equ	2		;   on/off (check, radio),
+FK_SEL		equ	3		;   the chosen option (select)
 
 ; is_field_line: Z if the line is "? ..." or "?" (classify set st_len).
 is_field_line:
@@ -511,6 +520,12 @@ field_block:
 	ld	(bk_col),a
 	xor	a
 	ld	(in_box),a
+	call	label_count		; its number first: the store is keyed by it
+	ld	hl,(st_links)
+	ld	de,(lab_links)
+	add	hl,de
+	ld	(fld_id),hl
+	call	field_state		; what the reader changed, if anything
 	ld	a,(fl_type)
 	cp	FT_SELECT
 	call	z,sel_scan		; its options first (reloads the line)
@@ -527,14 +542,17 @@ field_block:
 	ld	(lines_out),hl
 	ld	a,WIDTH
 	ld	(wr_width),a
-	call	label_count
+	call	label_count		; (again: a select's scan used it)
 	ld	a,(fl_type)
 	cp	FT_HIDDEN
-	jp	z,label_links_only	; not shown, not focused
-	ld	hl,(st_links)		; its number: after the label's links
-	ld	de,(lab_links)
-	add	hl,de
+	jr	nz,.shown
+	ld	hl,0xFFFF		; hidden: not shown, not focused
 	ld	(fld_id),hl
+	ld	a,(mode)
+	cp	MODE_FORMS
+	call	z,form_hook
+	jp	label_links_only
+.shown:
 	ld	a,(fl_type)
 	cp	FT_CHECK
 	jp	z,.mark
@@ -564,11 +582,8 @@ field_block:
 	ld	a,'['
 	ld	(de),a
 	inc	de
-	ld	a,(fl_vs)
-	ld	l,a
-	ld	h,linebuf>>8
-	ld	a,(fl_ve)
-	sub	l
+	ld	hl,(cur_vp)		; the value: typed, or the page's
+	ld	a,(cur_vl)
 	ld	c,a			; C = the value's length
 	ld	a,(fb_size)
 	ld	b,a			; B = the box's size
@@ -601,7 +616,7 @@ field_block:
 	jp	.labelbox
 
 .mark:					; [x] [ ] (*) ( ), a space, the label, wrapped
-	ld	a,(fl_checked)
+	ld	a,(cur_on)
 	or	a
 	ld	hl,s_marks
 	jr	z,.m1
@@ -744,27 +759,54 @@ field_block:
 	jr	z,.arows
 	call	label_pass
 	call	wr_end
-.arows:
+.arows:				; rows of [text___], the typed text if any
+	ld	hl,(fl_rows)		; (the reference shows an area empty, so
+	ld	(ar_left),hl		; the page's value= isn't shown)
+	ld	hl,(cur_vp)
+	ld	(ar_p),hl
+	ld	a,(cur_stored)
+	or	a
+	jr	z,.an
+	ld	a,(cur_vl)
+.an:
+	ld	(ar_n),a
+.ar:
+	ld	hl,(ar_left)
+	ld	a,h
+	or	l
+	jp	z,.done
+	dec	hl
+	ld	(ar_left),hl
+	ld	hl,(ar_p)
+	ld	a,(ar_n)
+	ld	b,a
+	call	area_line		; C characters of this line
+	ld	(ar_p),hl
+	ld	a,b
+	ld	(ar_n),a
 	ld	hl,fbuf
 	ld	(hl),'['
 	inc	hl
+	ex	de,hl
+	ld	hl,(ar_line)
 	ld	b,BOX_INNER
-.au:
-	ld	(hl),'_'
+.ac:
+	ld	a,c
+	or	a
+	ld	a,'_'
+	jr	z,.ap
+	ld	a,(hl)
 	inc	hl
-	djnz	.au
-	ld	(hl),']'
-	ld	hl,(fl_rows)
-.ar:
-	ld	a,h
-	or	l
-	jr	z,.done
-	push	hl
+	dec	c
+.ap:
+	ld	(de),a
+	inc	de
+	djnz	.ac
+	ld	a,']'
+	ld	(de),a
 	ld	hl,fbuf
 	ld	a,WIDTH
 	call	box_row
-	pop	hl
-	dec	hl
 	jr	.ar
 
 .labelbox:				; A = the box's length (fbuf), at most 32:
@@ -812,6 +854,8 @@ field_block:
 	ld	a,(mode)
 	cp	MODE_FIND
 	ret	c
+	cp	MODE_FORMS
+	jp	z,form_hook
 	call	field_desc		; url_buf = "[type] name"
 	ld	a,1
 	ld	(lk_is_field),a
@@ -934,9 +978,11 @@ sel_scan:
 	xor	a
 	ld	(sel_long),a
 	ld	(sel_nlen),a
+	ld	(sel_idx),a
 	ld	hl,0
 	ld	(sel_first),hl
 	ld	(sel_plus),hl
+	ld	(sel_picked),hl
 .l:
 	call	src_next
 	jr	c,.done
@@ -945,6 +991,16 @@ sel_scan:
 	jr	nz,.done
 	call	option_label		; lab_s; NZ: no value (no option)
 	jr	nz,.l
+	ld	a,(sel_idx)		; the one the reader chose?
+	ld	b,a
+	inc	a
+	ld	(sel_idx),a
+	ld	a,(sel_pick)
+	cp	b
+	jr	nz,.np
+	ld	hl,(line_start)
+	ld	(sel_picked),hl
+.np:
 	ld	hl,(sel_first)
 	ld	a,h
 	or	l
@@ -961,6 +1017,9 @@ sel_scan:
 	jr	nz,.len
 	ld	hl,(line_start)
 	ld	(sel_plus),hl
+	ld	a,(sel_idx)		; (its index, for the menu)
+	dec	a
+	ld	(sel_pidx),a
 .len:
 	call	label_count
 	ld	hl,(lab_len)
@@ -976,10 +1035,20 @@ sel_scan:
 	ld	(hl),a
 	jr	.l
 .done:
-	ld	hl,(sel_plus)		; the chosen one
+	ld	hl,(sel_picked)		; the chosen one: the reader's, the "+"
+	ld	a,(sel_pick)		; one, or the first (sel_cidx: its index)
+	ld	(sel_cidx),a
 	ld	a,h
 	or	l
 	jr	nz,.ch
+	ld	a,(sel_pidx)
+	ld	(sel_cidx),a
+	ld	hl,(sel_plus)
+	ld	a,h
+	or	l
+	jr	nz,.ch
+	xor	a
+	ld	(sel_cidx),a
 	ld	hl,(sel_first)
 	ld	a,h
 	or	l
@@ -1040,6 +1109,243 @@ option_skip:
 	ret	nz
 	jp	label_links_only
 
+; ---- What the reader changed ------------------------------------------------
+
+; field_state: the field's state now: its record in the value store if the
+; reader changed it, else what the page says. cur_on (check, radio),
+; cur_vp/cur_vl (text, password, area), cur_stored (1: from the store),
+; sel_pick (select: the chosen option's index, 0xFF: the page's).
+field_state:
+	ld	a,(fl_checked)
+	ld	(cur_on),a
+	ld	a,(fl_vs)
+	ld	l,a
+	ld	h,linebuf>>8
+	ld	(cur_vp),hl
+	ld	a,(fl_ve)
+	sub	l
+	ld	(cur_vl),a
+	xor	a
+	ld	(cur_stored),a
+	dec	a
+	ld	(sel_pick),a
+	ld	a,(fl_type)
+	cp	FT_HIDDEN
+	ret	z
+	ld	hl,(fld_id)
+	call	fs_find
+	ret	nc
+	ld	a,1
+	ld	(cur_stored),a
+	inc	hl
+	inc	hl
+	ld	a,(hl)			; the kind
+	inc	hl
+	ld	c,(hl)			; the length
+	inc	hl
+	cp	FK_TEXT
+	jr	nz,.on
+	ld	(cur_vp),hl
+	ld	a,c
+	ld	(cur_vl),a
+	ret
+.on:
+	cp	FK_ON
+	ld	a,(hl)
+	jr	nz,.sel
+	ld	(cur_on),a
+	ret
+.sel:
+	ld	(sel_pick),a
+	ret
+
+; area_line: one line of an area's text at HL, B characters left: C = its
+; length (up to the box's 30, or a line break), ar_line = where it starts;
+; HL, B = after it (a line break that ends it, or follows a full line, is
+; skipped). The editor uses the same rule, so both wrap alike.
+area_line:
+	ld	(ar_line),hl
+	ld	c,0
+.l:
+	ld	a,b
+	or	a
+	ret	z
+	ld	a,c
+	cp	BOX_INNER
+	jr	z,.full
+	ld	a,(hl)
+	inc	hl
+	dec	b
+	cp	10
+	ret	z
+	inc	c
+	jr	.l
+.full:
+	ld	a,(hl)			; a full line: a break right after it goes
+	cp	10
+	ret	nz
+	inc	hl
+	dec	b
+	ret
+
+; ---- The value store ---------------------------------------------------------
+; Records [field number:2][kind][length][data], from fs_base (the page's
+; end) up to fs_top; at most one per field. Cleared with every new page.
+
+; fs_find: carry and HL = field HL's record.
+fs_find:
+	ld	(fs_id),hl
+	ld	hl,(fs_base)
+.l:
+	ld	de,(fs_top)
+	push	hl
+	or	a
+	sbc	hl,de
+	pop	hl
+	ret	nc			; the end: none
+	ld	a,(fs_id)
+	cp	(hl)
+	jr	nz,.n
+	inc	hl
+	ld	a,(fs_id+1)
+	cp	(hl)
+	dec	hl
+	jr	nz,.n
+	scf
+	ret
+.n:
+	inc	hl
+	inc	hl
+	inc	hl
+	ld	e,(hl)
+	ld	d,0
+	inc	hl
+	add	hl,de
+	jr	.l
+
+; fs_delete: forget field HL's record, if it has one.
+fs_delete:
+	call	fs_find
+	ret	nc
+	push	hl			; the record
+	inc	hl
+	inc	hl
+	inc	hl
+	ld	e,(hl)			; its size: 4 + length
+	ld	d,0
+	ld	hl,4
+	add	hl,de
+	ex	de,hl
+	pop	hl
+	push	hl
+	add	hl,de			; HL = after it
+	push	hl
+	ex	de,hl
+	ld	hl,(fs_top)
+	or	a
+	sbc	hl,de
+	ld	b,h
+	ld	c,l			; BC = the records after it
+	pop	hl
+	pop	de
+	ld	a,b
+	or	c
+	jr	z,.e
+	ldir				; move them down over it
+.e:
+	ld	(fs_top),de
+	ret
+
+; fs_set: field HL's record: kind A, B bytes from DE (not from the store
+; itself). Carry: kept; no carry: no room left in the page buffer.
+fs_set:
+	ld	(fs_id),hl
+	ld	(fs_kind),a
+	ld	(fs_data),de
+	ld	a,b
+	ld	(fs_len),a
+	call	fs_delete
+	ld	hl,(fs_top)		; room for 4 + length?
+	ld	a,(fs_len)
+	ld	e,a
+	ld	d,0
+	add	hl,de
+	ld	de,4
+	add	hl,de
+	ld	de,APP_END
+	or	a
+	sbc	hl,de
+	jr	c,.ok
+	jr	z,.ok
+	or	a
+	ret
+.ok:
+	ld	hl,(fs_top)
+	ld	a,(fs_id)
+	ld	(hl),a
+	inc	hl
+	ld	a,(fs_id+1)
+	ld	(hl),a
+	inc	hl
+	ld	a,(fs_kind)
+	ld	(hl),a
+	inc	hl
+	ld	a,(fs_len)
+	ld	(hl),a
+	inc	hl
+	ex	de,hl
+	ld	hl,(fs_data)
+	ld	c,a
+	ld	b,0
+	or	a
+	jr	z,.e
+	ldir
+.e:
+	ld	(fs_top),de
+	scf
+	ret
+
+; fs_clear: an empty store after the page (new_page calls it).
+fs_clear:
+	ld	hl,(page_end)
+	ld	(fs_base),hl
+	ld	(fs_top),hl
+	ret
+
+; ---- A select's options, for the program's menu -------------------------
+
+; sel_opt_start: read the options after the select line at HL.
+sel_opt_start:
+	ld	(src_ptr),hl
+	call	src_next		; the select line itself
+	ld	a,S_TEXT		; (labels in the text role's case)
+	call	role_style
+	ld	a,e
+	ld	(bk_flags),a
+	ld	a,d
+	ld	(bk_col),a
+	xor	a
+	ld	(in_box),a
+	ret
+
+; sel_opt_next: carry and cap_buf / lab_len = the next option's label (its
+; first CAP_MAX characters, in case); no carry: no more options.
+sel_opt_next:
+	call	src_next
+	ccf
+	ret	nc
+	call	line_rstrip
+	call	is_option_line
+	jr	z,.opt
+	or	a
+	ret
+.opt:
+	call	option_label
+	jr	nz,sel_opt_next		; no value: not an option
+	call	label_count
+	scf
+	ret
+
 ; ---- Words and the state -------------------------------------------------
 
 ft_names:	db	"text",0, "password",0, "area",0, "check",0, "radio",0
@@ -1087,3 +1393,22 @@ sel_plus:	dw	0
 sel_long:	db	0
 sel_nlen:	db	0
 sel_name:	ds	CAP_MAX
+sel_idx:	db	0			; the options counted so far
+sel_pick:	db	0			; the reader's choice (0xFF: none)
+sel_pidx:	db	0			; the first "+" option's index
+sel_cidx:	db	0			; the chosen option's index
+sel_picked:	dw	0			; its line
+cur_on:		db	0			; field_state's answer
+cur_vp:		dw	0
+cur_vl:		db	0
+cur_stored:	db	0
+ar_left:	dw	0			; area rows still to draw
+ar_p:		dw	0
+ar_n:		db	0
+ar_line:	dw	0
+fs_base:	dw	0			; the value store
+fs_top:		dw	0
+fs_id:		dw	0
+fs_kind:	db	0
+fs_len:		db	0
+fs_data:	dw	0

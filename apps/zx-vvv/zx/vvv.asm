@@ -822,6 +822,7 @@ new_page:
 	ld	de,page_buf
 	add	hl,de
 	ld	(page_end),hl
+	call	fs_clear		; nothing typed into its fields yet
 	ld	hl,0
 	ld	(page_no),hl
 	call	focus_none
@@ -968,11 +969,7 @@ key_enter:
 	jp	z,main_loop		; none
 	ld	a,(found_field)
 	or	a
-	jr	z,.link
-	ld	hl,s_field_soon		; M8b: editing and choosing
-	call	status_error
-	jp	main_loop
-.link:
+	jp	nz,key_field		; a form field: use it (formui.asm)
 	ld	hl,cur_url
 	ld	de,found_url
 	call	go_resolve
@@ -1199,6 +1196,8 @@ link_hook:
 	ld	(found),a
 	jp	render_abort
 .list:
+	cp	MODE_LIST
+	ret	nz			; (a forms pass: nothing to do)
 	ld	hl,(lk_cur)
 	ld	de,(list_first)
 	or	a
@@ -1794,6 +1793,7 @@ key_back:
 	jp	main_loop
 
 	include	"render.asm"
+	include	"formui.asm"
 	include	"url.asm"
 
 ; ---- Text ------------------------------------------------------------------
@@ -1803,7 +1803,7 @@ s_keyhint:	db	"?: help",0
 s_pagesize:	db	"Page: ",0
 s_bytes:	db	" bytes, ",0
 s_free:		db	" free",0
-s_field_soon:	db	"Fields can't be filled in yet",0
+s_field_soon:	db	"Reach the field with 6/7",0
 s_newer:	db	"Newer 8TML version",0
 help_lines:
 		db	2,1,A_MSG,"Keys",0
@@ -1811,16 +1811,13 @@ help_lines:
 		db	4,1,A_ITEM,"R",0,	4,8,A_BODY,"reload the page",0
 		db	5,1,A_ITEM,"H",0,	5,8,A_BODY,"home (T8wn)",0
 		db	6,1,A_ITEM,"N  M",0,	6,8,A_BODY,"next, previous screen",0
-		db	7,1,A_ITEM,"6  7",0,	7,8,A_BODY,"next, previous link",0
-		db	8,1,A_ITEM,"ENTER",0,	8,8,A_BODY,"follow the link",0
+		db	7,1,A_ITEM,"6  7",0,	7,8,A_BODY,"next, prev. link/field",0
+		db	8,1,A_ITEM,"ENTER",0,	8,8,A_BODY,"follow, or use a field",0
 		db	9,1,A_ITEM,"B",0,	9,8,A_BODY,"back",0
 		db	10,1,A_ITEM,"L",0,	10,8,A_BODY,"list the links",0
 		db	11,1,A_ITEM,"?",0,	11,8,A_BODY,"this help",0
 		db	12,1,A_ITEM,"Q",0,	12,8,A_BODY,"back to the menu",0
 		db	13,1,A_ITEM,"SPACE",0,	13,8,A_BODY,"stops a page loading",0
-		db	15,1,A_MSG,"Typing an address",0
-		db	16,1,A_BODY,"CAPS+0 delete  CAPS+2 caps lock",0
-		db	17,1,A_BODY,"CAPS+1 cancel  ENTER go",0
 		db	23,1,A_HINT,"Any key: back to the page",0
 		db	0
 s_links:	db	"Links",0
