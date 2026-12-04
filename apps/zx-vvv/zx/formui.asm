@@ -776,6 +776,7 @@ fu_text:
 	call	scr_clear_row
 	ld	hl,s_edkeys
 	call	scr_print
+	ld	hl,ed_line_draw
 	call	ed_line
 	jr	nc,.done		; cancelled
 	ld	a,(ed_len)
@@ -835,10 +836,13 @@ fu_value_in:
 	ld	(ed_max),a
 	ret
 
-; ed_line: edit input in the box (ed_row, ed_col, ed_w cells). Carry: keep.
+; ed_line: edit input (ed_len, ed_cur, ed_off, ed_max, ed_mask) with the
+; line keys; HL = the routine that draws it (ed_line_draw: the box at
+; ed_row, ed_col, ed_w cells; ad_draw: the G field). Carry: keep.
 ed_line:
+	ld	(ed_drawer),hl
 .draw:
-	call	ed_line_draw
+	call	.drawit
 .key:
 	call	wait_key
 	cp	K_ENTER
@@ -861,6 +865,9 @@ ed_line:
 	ld	(ed_cur),a
 	ld	(ed_off),a
 	jr	.draw
+.drawit:
+	ld	hl,(ed_drawer)
+	jp	(hl)
 
 ; ed_line_draw: the box's cells: the text around the cursor ('*' for a
 ; password), '_' after it, the cursor's cell reversed.
@@ -1285,6 +1292,7 @@ mn_n:		db	0			; the select menu: options,
 mn_sel:		db	0			;   the chosen one,
 mn_top:		db	0			;   the first shown,
 mn_i:		db	0			;   counting
+ed_drawer:	dw	0			; ed_line's drawing routine
 ed_row:		db	0			; the editors
 ed_col:		db	0
 ed_w:		db	0

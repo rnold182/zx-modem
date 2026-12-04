@@ -162,8 +162,8 @@ esp_err_t fetch_get(const char *url, const fetch_opts_t *opts, uint8_t *buf, siz
                 esp_http_client_get_url(c, cur, sizeof cur) == ESP_OK) {
                 ESP_LOGI(TAG, "%d -> %s", res->status, cur);
                 esp_http_client_cleanup(c);
-                if (res->status == 303)
-                    post = false;           /* "see other": fetched with GET */
+                if (res->status == 301 || res->status == 302 || res->status == 303)
+                    post = false;           /* fetched with GET, as browsers do; 307/308 keep POST */
                 continue;
             }
             /* No usable Location: the redirect itself is the answer. */

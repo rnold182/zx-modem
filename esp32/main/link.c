@@ -393,8 +393,13 @@ void link_post_request(const uint8_t *blk, size_t len)
 
 void link_post_tape(const uint8_t *tap, size_t len, const char *name)
 {
-    job_t job = { .is_tape = true, .len = (uint16_t)len };
+    /* static: a job holds a 4 KB request buffer (firmware 0.9), more than the
+     * main task's stack; only the main task (the PLAY button) calls this, and
+     * the queue copies the job. */
+    static job_t job;
 
+    job.is_tape = true;
+    job.len = (uint16_t)len;
     job.tape.data = tap;
     job.tape.name = name;
     if (s_sending || xQueueSend(s_jobs, &job, 0) != pdTRUE)

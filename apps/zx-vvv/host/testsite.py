@@ -69,6 +69,7 @@ FORMS = page(
     '* [Every field](fields.8tml): every type, odd options, 2 screens',
     '* [A small form](form.8tml): a text field and a button',
     "* [The spec's guestbook](guestbook.8tml): if the spec is here",
+    '* [Redirects after POST](redirect.8tml): which ones turn into GET',
     '* [Send a form](send.8tml): GET and POST, every field type; the',
     '  echo page shows what arrived',
     '',
@@ -106,6 +107,35 @@ SEND = page(
     '',
     'GET with a password: B from the echo page skips it (not in the',
     'history), so the password is not kept.',
+    '',
+    '[Forms](/forms/index.8tml)',
+)
+
+
+REDIRECT = page(
+    'Redirects after POST',
+    '# Redirects after POST',
+    '',
+    'Each button POSTs, the server redirects to the echo page. Expected',
+    '(firmware 0.9): 301, 302, 303 arrive as GET; 307 as POST with the',
+    'same body.',
+    '',
+    ':::form post r301',
+    '? hidden x value=1',
+    '? submit go 301: GET',
+    ':::',
+    ':::form post r302',
+    '? hidden x value=2',
+    '? submit go 302: GET',
+    ':::',
+    ':::form post r303',
+    '? hidden x value=3',
+    '? submit go 303: GET',
+    ':::',
+    ':::form post r307',
+    '? hidden x value=7',
+    '? submit go 307: POST',
+    ':::',
     '',
     '[Forms](/forms/index.8tml)',
 )
@@ -237,6 +267,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, HOME)
         elif p in ('/forms/', '/forms/index.8tml'):
             self.send(200, FORMS)
+        elif p == '/forms/redirect.8tml':
+            self.send(200, REDIRECT)
         elif p == '/forms/send.8tml':
             self.send(200, SEND)
         elif p == '/forms/echo' or (p.startswith('/forms/') and u.query):
@@ -335,7 +367,12 @@ class Handler(BaseHTTPRequestHandler):
         u = urlsplit(self.path)
         n = int(self.headers.get('Content-Length') or 0)
         body = self.rfile.read(n).decode('latin-1') if n else ''
-        if u.path.startswith('/forms/'):    # any form here (the spec's guestbook too)
+        code = {'/forms/r301': 301, '/forms/r302': 302, '/forms/r303': 303,
+                '/forms/r307': 307}.get(u.path)
+        if code:                            # a redirect: the echo shows GET or POST
+            self.redirect(code, 'echo?after=' + str(code))
+            self.note += f'  body: {body[:100]}'
+        elif u.path.startswith('/forms/'):  # any form here (the spec's guestbook too)
             self.send(200, echo('POST to ' + u.path + ' (' +
                                 (self.headers.get('Content-Type') or 'no type') + ')', u.query, body))
             self.note += f'  body: {body[:100]}'

@@ -304,9 +304,10 @@ and `refuse` as for `G`, plus:
   it: `name=value` pairs joined with `&`, space as `+`, other bytes as
   `%XX`). It may be empty.
 
-The replies are `G`'s. After a POST, a 303 redirect is followed with GET;
-the other redirects keep POST (8TML 1). A GET address longer than 4 KB is
-refused with error 2.
+The replies are `G`'s. After a POST, a 301, 302 or 303 redirect is
+followed with GET, as browsers do (firmware 0.9; 8TML 1 names only 303);
+307 and 308 keep POST. A GET address longer than 4 KB is refused with
+error 2.
 
 **What the modem does:** it follows redirects (301, 302, 303, 307, 308; up to
 5; a relative `Location` is resolved against the address that sent it),

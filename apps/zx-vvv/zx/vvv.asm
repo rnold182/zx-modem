@@ -201,10 +201,13 @@ key_go:
 	ld	hl,input
 	call	u_strlen
 	ld	a,c
-	ld	(ad_len),a
-	ld	(ad_cur),a
+	ld	(ed_len),a
+	ld	(ed_cur),a
 	xor	a
-	ld	(ad_off),a
+	ld	(ed_off),a
+	ld	(ed_mask),a
+	ld	a,ADDR_MAX
+	ld	(ed_max),a
 	ld	b,19
 .clr:
 	push	bc
@@ -227,114 +230,13 @@ key_go:
 	ld	a,A_HINT
 	ld	hl,s_adkeys2
 	call	text_at
-.draw:
-	call	ad_draw
-.key:
-	call	wait_key
-	cp	K_ENTER
-	jp	z,.done
-	cp	K_EDIT
-	jp	z,.cancel
-	cp	K_DELETE
-	jr	z,.del
-	cp	K_LEFT
-	jr	z,.left
-	cp	K_RIGHT
-	jr	z,.right
-	cp	K_TRUE_VIDEO
-	jp	z,.clear
-	cp	K_CAPS_LOCK
-	jp	z,.caps
-	cp	32			; printable ASCII only (no keyword tokens)
-	jr	c,.key
-	cp	127
-	jr	nc,.key
-	ld	(ad_tmp),a		; insert at the cursor
-	ld	a,(ad_len)
-	cp	ADDR_MAX
-	jr	nc,.key			; full
-	ld	b,a
-	ld	a,(ad_cur)
-	ld	c,a
-	ld	a,b
-	sub	c			; len - cur characters move up by one
-	jr	z,.ins
-	ld	c,a
-	ld	b,0
-	ld	a,(ad_len)
-	call	ad_ptr			; HL = input + len
-	ld	d,h
-	ld	e,l
-	dec	hl			; from the last character, backwards
-	lddr
-.ins:
-	ld	a,(ad_cur)
-	call	ad_ptr
-	ld	a,(ad_tmp)
-	ld	(hl),a
-	ld	hl,ad_len
-	inc	(hl)
-	ld	hl,ad_cur
-	inc	(hl)
-	jr	.draw
-.del:					; the character before the cursor
-	ld	a,(ad_cur)
-	or	a
-	jr	z,.key
-	dec	a
-	ld	(ad_cur),a
-	call	ad_ptr
-	ld	d,h
-	ld	e,l
-	inc	hl
-	ld	a,(ad_len)
-	ld	b,a
-	ld	a,(ad_cur)
-	ld	c,a
-	ld	a,b
-	sub	c
-	dec	a			; len - cur - 1 characters move down
-	ld	c,a
-	ld	b,0
-	jr	z,.deld
-	ldir
-.deld:
-	ld	hl,ad_len
-	dec	(hl)
-	jp	.draw
-.left:
-	ld	a,(ad_cur)
-	or	a
-	jp	z,.key
-	dec	a
-	ld	(ad_cur),a
-	jp	.draw
-.right:
-	ld	a,(ad_len)
-	ld	b,a
-	ld	a,(ad_cur)
-	cp	b
-	jp	nc,.key
-	inc	a
-	ld	(ad_cur),a
-	jp	.draw
-.clear:
-	xor	a
-	ld	(ad_len),a
-	ld	(ad_cur),a
-	ld	(ad_off),a
-	jp	.draw
-.caps:
-	ld	hl,FLAGS2
-	ld	a,(hl)
-	xor	8
-	ld	(hl),a
-	jp	.key
-.done:
-	ld	a,(ad_len)
+	ld	hl,ad_draw		; the editor the form fields use
+	call	ed_line			;   (its keys, drawn as this field)
+	jr	nc,.cancel
+	ld	a,(ed_len)
 	or	a
 	jr	z,.cancel
-	call	ad_ptr			; the end: a 0
+	call	ed_ptr			; the end: a 0
 	ld	(hl),0
 	call	show_page		; the page back under the field
 	ld	hl,input
@@ -344,31 +246,23 @@ key_go:
 	call	show_page
 	jp	main_loop
 
-; ad_ptr: HL = input + A.
-ad_ptr:
-	ld	hl,input
-	ld	e,a
-	ld	d,0
-	add	hl,de
-	ret
-
 ; ad_draw: the field: 64 cells of the address around the cursor, the
 ; cursor's cell highlighted.
 ad_draw:
-	ld	a,(ad_off)		; keep the cursor in view
+	ld	a,(ed_off)		; keep the cursor in view
 	ld	b,a
-	ld	a,(ad_cur)
+	ld	a,(ed_cur)
 	cp	b
 	jr	nc,.notleft
-	ld	(ad_off),a
+	ld	(ed_off),a
 	jr	.view
 .notleft:
 	sub	b
 	cp	64
 	jr	c,.view
-	ld	a,(ad_cur)
+	ld	a,(ed_cur)
 	sub	63
-	ld	(ad_off),a
+	ld	(ed_off),a
 .view:
 	ld	c,0			; C = the cell, 0-63
 .cell:
@@ -383,28 +277,28 @@ ad_draw:
 	ld	c,a
 	call	scr_at
 	pop	bc
-	ld	a,(ad_off)		; E = the character's place in the address
+	ld	a,(ed_off)		; E = the character's place in the address
 	add	a,c
 	ld	e,a
 	ld	a,A_FIELD
 	jr	c,.attr			; past 255
-	ld	a,(ad_cur)
+	ld	a,(ed_cur)
 	cp	e
 	ld	a,A_FIELD
 	jr	nz,.attr
 	ld	a,A_SEL			; the cursor
 .attr:
 	ld	(scr_attr),a
-	ld	a,(ad_off)
+	ld	a,(ed_off)
 	add	a,c
 	jr	c,.blank		; past 255
-	ld	a,(ad_len)
+	ld	a,(ed_len)
 	cp	e
 	jr	c,.blank		; past the end
 	jr	z,.blank
 	ld	a,e
 	push	bc
-	call	ad_ptr
+	call	ed_ptr
 	ld	a,(hl)
 	pop	bc
 	jr	.put
@@ -1890,10 +1784,6 @@ site_next:	db	0
 ps_valid:	db	0			; 1: ps_url's sheet is in ps_part
 sg_part:	dw	0
 page_cut:	db	0
-ad_len:		db	0			; the address field: length,
-ad_cur:		db	0			;   cursor,
-ad_off:		db	0			;   first character shown
-ad_tmp:		db	0
 rx_end:		dw	0
 http_status:	dw	0
 
