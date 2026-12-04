@@ -10,4 +10,10 @@ add_executable(zxfuzz ${CMAKE_SOURCE_DIR}/apps/zx-vvv/host/fuzz/zxfuzz.c)
 target_include_directories(zxfuzz PRIVATE ${CMAKE_SOURCE_DIR}/host/third_party/chips)
 target_compile_options(zxfuzz PRIVATE -O2)
 
+# turbotest: the turbo loader (zx/lib/turbo.asm) in an emulated Z80 (M9a).
+add_executable(turbotest turbo/turbotest.c)
+target_include_directories(turbotest PRIVATE ${CMAKE_SOURCE_DIR}/host/third_party/chips)
+target_link_libraries(turbotest PRIVATE tape)
+target_compile_options(turbotest PRIVATE -O2)
+
 add_subdirectory(tests)

@@ -1,0 +1,602 @@
+/* turbotest - zx/lib/turbo.asm, the parameterised tape loader (M9a), in an
+ * emulated Z80 fed with the modem's pulses on the EAR bit.
+ *
+ *   turbotest [--build DIR] [--write FILE] [--speeds 1,2,3,4]
+ *
+ * For each speed (the ROM's pulse lengths divided by it) it works out the
+ * loader's parameters from a timing model of its code, checks the model
+ * against the sample counts the loader really ends with, then measures the
+ * margins: how far all pulses may stretch or shrink (a slower or faster
+ * clock), and how unequal the two halves of a pulse pair may be (an EAR
+ * input that switches earlier on one edge than the other), with the 48K's
+ * I/O contention on every IN and a few T-states of random jitter on every
+ * pulse. --write puts the speeds into an include file for the Spectrum
+ * (apps/linktest/speeds.inc).
+ *
+ * Why the model works: the loader counts samples of 43 T-states; an edge
+ * found costs a fixed number of T-states before the next sample starts, so
+ * a pulse pair of D T-states ends with about (D - dead) / 43 + 2 samples.
+ */
+#define CHIPS_IMPL
+#include "z80.h"
+#include "tape.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FRAME_T     69888
+#define LOAD_AT     0xC000
+#define BLOCK_LEN   256
+#define TB_SIZE     9
+
+static uint8_t mem[65536];
+static z80_t cpu;
+static uint64_t pins, T;
+static unsigned wait_left, frame_phase;
+static uint64_t *edges;
+static size_t n_edges, edge_i;
+static int level;
+
+static uint16_t sym_main, sym_done, sym_params, sym_len, sym_result, sym_carry;
+static uint16_t sym_bit_thr, sym_pilot_min, sym_at_sync;
+static uint8_t harness[4096];
+static size_t harness_len;
+
+/* sample counts seen at the loader's decision points (for checking the model) */
+static int rec_on, rec_bit[256], rec_pair[256], rec_sync[256];
+static uint8_t cur_params[TB_SIZE];
+
+static void die(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    exit(1);
+}
+
+static uint32_t rng = 1;
+static uint32_t rnd(void)
+{
+    rng ^= rng << 13;
+    rng ^= rng >> 17;
+    rng ^= rng << 5;
+    return rng;
+}
+
+/* ---- The 48K, just enough: memory, the EAR bit, IN contention ----------- */
+
+static int ear_now(void)
+{
+    while (edge_i < n_edges && edges[edge_i] <= T) {
+        level ^= 1;
+        edge_i++;
+    }
+    return level;
+}
+
+/* Extra T-states an IN to the ULA waits when the ULA is reading the screen
+ * (the 48K's 6,5,4,3,2,1,0,0 pattern on the 192 screen lines). */
+static unsigned contention(void)
+{
+    unsigned t = (unsigned)((T + frame_phase) % FRAME_T);
+    static const unsigned pat[8] = { 6, 5, 4, 3, 2, 1, 0, 0 };
+
+    if (t < 14335 || t >= 14335 + 192 * 224)
+        return 0;
+    t = (t - 14335) % 224;
+    return t < 128 ? pat[t % 8] : 0;
+}
+
+static int with_int, space_down;
+static const char *dump_path;
+
+static void tick(void)
+{
+    static int in_io;
+
+    if (with_int) {                         /* the ULA's 50 Hz interrupt */
+        unsigned f = (unsigned)((T + frame_phase) % FRAME_T);
+        if (f < 32)
+            pins |= Z80_INT;
+        else
+            pins &= ~Z80_INT;
+    }
+    if (wait_left) {
+        pins |= Z80_WAIT;
+        wait_left--;
+    } else {
+        pins &= ~Z80_WAIT;
+    }
+    pins = z80_tick(&cpu, pins);
+    T++;
+    if (pins & Z80_MREQ) {
+        uint16_t a = Z80_GET_ADDR(pins);
+        if (pins & Z80_RD) {
+            Z80_SET_DATA(pins, mem[a]);
+        } else if ((pins & Z80_WR) && a >= 0x4000) {
+            mem[a] = Z80_GET_DATA(pins);
+        }
+        in_io = 0;
+    } else if (pins & Z80_IORQ) {
+        if (pins & Z80_M1) {                /* interrupt acknowledge (IM 1) */
+            Z80_SET_DATA(pins, 0xFF);
+        } else {
+            if (!in_io && !(Z80_GET_ADDR(pins) & 1))
+                wait_left = contention();
+            if (pins & Z80_RD) {            /* EAR on bit 6; SPACE: row 7F, bit 0 */
+                uint8_t v = 0xBF | (ear_now() << 6);
+                if (space_down && !(Z80_GET_ADDR(pins) & 0x8000))
+                    v &= 0xFE;
+                Z80_SET_DATA(pins, v);
+            }
+        }
+        in_io = 1;
+    } else {
+        in_io = 0;
+    }
+}
+
+static uint16_t step(void)
+{
+    do
+        tick();
+    while (!z80_opdone(&cpu));
+    return Z80_GET_ADDR(pins);
+}
+
+/* ---- The harness (host/turbo/harness.asm) -------------------------------- */
+
+static uint16_t sym(const char *path, const char *name)
+{
+    char line[256], want[80];
+    FILE *f = fopen(path, "r");
+    unsigned v;
+
+    if (!f)
+        die("no %s", path);
+    snprintf(want, sizeof want, "%s:", name);
+    while (fgets(line, sizeof line, f))
+        if (!strncmp(line, want, strlen(want)) &&
+            sscanf(line + strlen(want), " EQU 0x%x", &v) == 1) {
+            fclose(f);
+            return (uint16_t)v;
+        }
+    die("no %s in %s", name, path);
+    return 0;
+}
+
+static void load_harness(const char *dir)
+{
+    char path[512];
+    FILE *f;
+
+    snprintf(path, sizeof path, "%s/turbo_harness.bin", dir);
+    if (!(f = fopen(path, "rb")))
+        die("no %s", path);
+    harness_len = fread(harness, 1, sizeof harness, f);
+    fclose(f);
+    snprintf(path, sizeof path, "%s/turbo_harness.sym", dir);
+    sym_main = sym(path, "h_main");
+    sym_done = sym(path, "h_done");
+    sym_params = sym(path, "h_params");
+    sym_len = sym(path, "h_len");
+    sym_result = sym(path, "h_result");
+    sym_carry = sym(path, "h_carry");
+    sym_bit_thr = sym(path, "tb_p_bit_thr");
+    sym_pilot_min = sym(path, "tb_p_pilot_min");
+    sym_at_sync = sym(path, "tb_at_sync");
+}
+
+/* ---- Pulses ------------------------------------------------------------ */
+
+typedef struct {
+    double stretch;     /* every pulse times this */
+    int skew;           /* odd pulses + skew, even ones - skew (T-states) */
+    int jitter;         /* each pulse +- up to this, at random */
+} distort_t;
+
+static void make_edges(uint64_t from, const tape_timing_t *tm, const uint8_t *blk,
+                       size_t len, const distort_t *d)
+{
+    static uint64_t buf[400000];
+    tape_enc_t e;
+    tape_pulse_t p;
+    uint64_t t = from + 2000 + rnd() % 3000;   /* the loader is waiting already */
+    size_t k = 0;
+
+    tape_enc_init(&e, tm, blk, len);
+    while (tape_enc_next(&e, &p) && k < sizeof buf / sizeof buf[0]) {
+        double dur = p.tstates * d->stretch + ((k & 1) ? d->skew : -d->skew);
+        if (d->jitter)
+            dur += (int)(rnd() % (2 * d->jitter + 1)) - d->jitter;
+        buf[k++] = t;
+        if (p.pause)
+            break;
+        t += (uint64_t)(dur < 1 ? 1 : dur);
+    }
+    edges = buf;
+    n_edges = k;
+    edge_i = 0;
+}
+
+/* One load: 1 = the block arrived right. */
+static int load(const uint8_t *params, const tape_timing_t *tm, const distort_t *d)
+{
+    uint8_t payload[BLOCK_LEN], blk[BLOCK_LEN + 2];
+    size_t i;
+    uint64_t end;
+    uint16_t pc;
+
+    for (i = 0; i < BLOCK_LEN; i++)          /* long runs of 0 and 1 bits, then noise */
+        payload[i] = i < 16 ? 0x00 : i < 32 ? 0xFF : i < 48 ? 0x55 : (uint8_t)rnd();
+    tape_make_block(0x91, payload, BLOCK_LEN, blk, sizeof blk);
+    make_edges(0, tm, blk, sizeof blk, d);
+
+    memset(mem, 0, sizeof mem);
+    memcpy(mem + 0x8000, harness, harness_len);
+    memcpy(mem + sym_params, params, TB_SIZE);
+    memcpy(cur_params, params, TB_SIZE);
+    mem[sym_len] = BLOCK_LEN & 0xFF;
+    mem[sym_len + 1] = BLOCK_LEN >> 8;
+    mem[23624] = 0x38;
+    level = 0;
+    edge_i = 0;
+    T = 0;
+    wait_left = 0;
+    frame_phase = rnd() % FRAME_T;
+    pins = z80_init(&cpu);
+    cpu.sp = 0xFF00;
+    pins = z80_prefetch(&cpu, sym_main);
+    pc = step();
+    end = edges[n_edges - 1] + 200000;
+    while (pc != sym_done && T < end) {
+        if (rec_on) {
+            if (pc == sym_bit_thr)
+                rec_bit[(uint8_t)(cpu.b - cur_params[6])]++;
+            else if (pc == sym_pilot_min)
+                rec_pair[(uint8_t)(cpu.b - cur_params[1])]++;
+            else if (pc == sym_at_sync)
+                rec_sync[(uint8_t)(cpu.b - cur_params[4])]++;
+        }
+        pc = step();
+    }
+    return pc == sym_done && mem[sym_carry] && !memcmp(mem + LOAD_AT, payload, BLOCK_LEN);
+}
+
+/* ---- Parameters from the timing model ---------------------------------- */
+
+/* T-states from an edge found to the first sample for the next one (DELAY
+ * n: the delay loop takes 16n + 6). Counted from the code in turbo.asm. */
+#define DEAD_BIT    (265 + 32 * (n))    /* a data bit: two edges, bits loop */
+#define DEAD_PAIR   (277 + 32 * (n))    /* a pilot pair */
+#define DEAD_ONE    (142 + 16 * (n))    /* one edge, sync loop */
+#define BYTE_EXTRA  108                 /* a byte's work after its 8th bit */
+
+static double count2(double d, int dead) { double c = (d - dead) / 43 + 2; return c < 2 ? 2 : c; }
+static double count1(double d, int dead) { double c = (d - dead) / 43 + 1; return c < 1 ? 1 : c; }
+
+static int clamp8(double v) { int i = (int)lround(v); return i < 1 ? 1 : i > 255 ? 255 : i; }
+
+static void make_params(const tape_timing_t *tm, uint8_t *p)
+{
+    const int n = 1;                    /* the shortest delay: finest timing */
+    const int pairs = 32;
+    double c0 = count2(2.0 * tm->zero, DEAD_BIT);
+    double c1 = count2(2.0 * tm->one, DEAD_BIT);
+    double cp = count2(2.0 * tm->pilot, DEAD_PAIR);
+    double ch = count1(tm->pilot, DEAD_ONE);
+    double cs = count1(tm->sync1, DEAD_ONE);
+    int w_bit = clamp8(2 * c1 + 4), w_pair = clamp8(1.5 * cp + 4), w_sync = clamp8(1.6 * ch + 4);
+
+    p[0] = (uint8_t)n;
+    p[1] = (uint8_t)(256 - w_pair);
+    p[2] = (uint8_t)(p[1] + clamp8(0.64 * cp));         /* as the ROM: 64% of a pair */
+    p[3] = (uint8_t)(256 - pairs);
+    p[4] = (uint8_t)(256 - w_sync);
+    p[5] = (uint8_t)(p[4] + clamp8((cs + ch) / 2));
+    p[6] = (uint8_t)(256 - w_bit);
+    p[7] = (uint8_t)(p[6] + (int)lround(BYTE_EXTRA / 43.0));
+    p[8] = (uint8_t)(p[6] + (int)lround((c0 + c1) / 2));
+}
+
+static void scaled(double s, tape_timing_t *tm)
+{
+    tm->pilot = (uint16_t)lround(2168 / s);
+    tm->sync1 = (uint16_t)lround(667 / s);
+    tm->sync2 = (uint16_t)lround(735 / s);
+    tm->zero = (uint16_t)lround(855 / s);
+    tm->one = (uint16_t)lround(1710 / s);
+    tm->pilot_header = tm->pilot_data = 256;
+    tm->pause_ms = 0;
+}
+
+/* Fraction of `tries` loads that work. */
+static int works(const uint8_t *p, const tape_timing_t *tm, const distort_t *d, int tries)
+{
+    for (int i = 0; i < tries; i++)
+        if (!load(p, tm, d))
+            return 0;
+    return 1;
+}
+
+/* ---- The whole app: ROM, menu, apps/linktest, the modem played here ---- */
+
+#define API_LINK_REQUEST 32823
+
+/* The modem's test pattern (esp32/main/link.c test_pattern). */
+static void test_pattern(uint8_t *p, size_t n, uint8_t seed)
+{
+    uint8_t x = seed ? seed : 1;
+
+    for (size_t i = 0; i < n; i++) {
+        if (i < 48) {
+            p[i] = i < 16 ? 0x00 : i < 32 ? 0xFF : 0x55;
+            continue;
+        }
+        x = (x & 1) ? (uint8_t)((x >> 1) ^ 0xB8) : (uint8_t)(x >> 1);
+        p[i] = x;
+    }
+}
+
+static long read_file(const char *path, uint8_t *buf, long cap)
+{
+    FILE *f = fopen(path, "rb");
+    long n;
+
+    if (!f)
+        return -1;
+    n = (long)fread(buf, 1, (size_t)cap, f);
+    fclose(f);
+    return n;
+}
+
+static void load_tap_code(const char *path)
+{
+    static uint8_t tap[65536];
+    long n = read_file(path, tap, sizeof tap), off = 0;
+    uint16_t start = 0;
+    int code_next = 0;
+
+    if (n < 0)
+        die("no %s", path);
+    while (off + 2 <= n) {
+        long len = tap[off] | (tap[off + 1] << 8);
+        uint8_t *b = tap + off + 2;
+        if (len >= 19 && b[0] == 0 && b[1] == 3) {
+            start = (uint16_t)(b[14] | (b[15] << 8));
+            code_next = 1;
+        } else if (code_next && b[0] == 0xFF) {
+            memcpy(mem + start, b + 1, (size_t)(len - 2));
+            code_next = 0;
+        }
+        off += 2 + len;
+    }
+    if (!start)
+        die("no code block in %s", path);
+}
+
+static uint16_t pop16(void)
+{
+    uint16_t v = (uint16_t)(mem[cpu.sp] | (mem[(uint16_t)(cpu.sp + 1)] << 8));
+    cpu.sp += 2;
+    return v;
+}
+
+/* Runs the app for `rounds` rounds, answering each system T as the modem
+ * does (pulses distorted by d), then holds SPACE and checks it stops.
+ * Prints each speed's OK and BAD counts; 1 = every block arrived right. */
+static int run_app(const char *dir, const char *rom, int rounds, const distort_t *d)
+{
+    static uint8_t payload[8192], blk[8194];
+    char path[600];
+    uint16_t pc, sym_round, sym_counts, sym_speeds_n;
+    uint64_t limit;
+    int requests = 0, ok = 1, n_spd;
+
+    memset(mem, 0, sizeof mem);
+    if (read_file(rom, mem, 16384) != 16384)
+        die("no 48K ROM at %s (--rom)", rom);
+    with_int = 1;
+    frame_phase = 0;
+    T = 0;
+    n_edges = edge_i = 0;
+    level = 0;
+    pins = z80_init(&cpu);
+    while (T < 150ull * FRAME_T)            /* boot the ROM: its system variables */
+        tick();
+    snprintf(path, sizeof path, "%s/zxmenu.tap", dir);
+    load_tap_code(path);
+    snprintf(path, sizeof path, "%s/linktest.bin", dir);
+    if (read_file(path, mem + 0xA000, 0xFF58 - 0xA000) <= 0)
+        die("no %s", path);
+    snprintf(path, sizeof path, "%s/linktest.sym", dir);
+    sym_round = sym(path, "round");
+    sym_counts = sym(path, "counts");
+    sym_speeds_n = sym(path, "SPEEDS_N");
+    n_spd = sym_speeds_n;
+    mem[0xFFF0] = 0x18;                     /* the app returns here: JR $ */
+    mem[0xFFF1] = 0xFE;
+    cpu.sp = 0x7F00;
+    cpu.sp -= 2;
+    mem[cpu.sp] = 0xF0;
+    mem[cpu.sp + 1] = 0xFF;
+    pins = z80_prefetch(&cpu, 0xA000);
+    pc = step();
+    limit = T + 3500000ull * 60 * rounds;
+    while (mem[sym_round] <= rounds && T < limit) {
+        if (pc == API_LINK_REQUEST) {       /* the modem hears the request */
+            uint16_t hl = cpu.hl, bc = cpu.bc;
+            const uint8_t *r = mem + hl;
+            requests++;
+            if (bc >= 17 && r[0] == 0 && r[1] == 'T') {
+                tape_timing_t tm;
+                size_t len = r[14] | r[15] << 8;
+                tm.zero = r[2] | r[3] << 8;
+                tm.one = r[4] | r[5] << 8;
+                tm.pilot = r[6] | r[7] << 8;
+                tm.sync1 = r[8] | r[9] << 8;
+                tm.sync2 = r[10] | r[11] << 8;
+                tm.pilot_header = tm.pilot_data = r[12] | r[13] << 8;
+                tm.pause_ms = 0;
+                if (len > sizeof payload)
+                    die("T asks for %u bytes", (unsigned)len);
+                test_pattern(payload, len, r[16]);
+                len = tape_make_block(0x91, payload, len, blk, sizeof blk);
+                /* the modem answers ~10 ms after the request ends */
+                make_edges(T + 35000, &tm, blk, len, d);
+            }
+            pins = z80_prefetch(&cpu, pop16());   /* return from link_request */
+        }
+        pc = step();
+    }
+    printf("app: %d requests, %d round(s)%s\n", requests, mem[sym_round] - 1,
+           T >= limit ? ", TIMED OUT" : "");
+    if (T >= limit)
+        ok = 0;
+    for (int i = 0; i < n_spd; i++) {
+        unsigned good = mem[sym_counts + 4 * i] | mem[sym_counts + 4 * i + 1] << 8;
+        unsigned bad = mem[sym_counts + 4 * i + 2] | mem[sym_counts + 4 * i + 3] << 8;
+        printf("  speed %d: %u ok, %u bad\n", i + 1, good, bad);
+        if (bad || good < (unsigned)rounds)
+            ok = 0;
+    }
+    if (dump_path) {                        /* the screen, for a look */
+        FILE *f = fopen(dump_path, "wb");
+        if (f) {
+            fwrite(mem + 0x4000, 1, 6912, f);
+            fclose(f);
+        }
+    }
+    /* SPACE: the app stops and waits for a key, then returns to the menu */
+    space_down = 1;
+    limit = T + 3500000ull * 10;
+    while (pc != 0xFFF0 && T < limit) {
+        if (pc == API_LINK_REQUEST)
+            pins = z80_prefetch(&cpu, pop16());
+        if (T > limit - 3500000ull * 5)
+            space_down = (T / 350000) & 1;  /* then press and release keys */
+        pc = step();
+    }
+    printf("  SPACE: %s\n", pc == 0xFFF0 ? "stopped, back to the menu" : "DIDN'T STOP");
+    if (pc != 0xFFF0)
+        ok = 0;
+    with_int = 0;
+    space_down = 0;
+    return ok;
+}
+
+static void histo(const char *what, const int *h)
+{
+    printf("      %-6s", what);
+    for (int i = 0; i < 256; i++)
+        if (h[i])
+            printf(" %d:%d", i, h[i]);
+    printf("\n");
+}
+
+int main(int argc, char **argv)
+{
+    const char *dir = "build", *out = NULL, *rom = NULL;
+    char rom_buf[512];
+    int app_rounds = 0;
+    double app_stretch = 1.0;
+    double speeds[16] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    int n_speeds = 8, tries = 6;
+    FILE *w = NULL;
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--build") && i + 1 < argc)
+            dir = argv[++i];
+        else if (!strcmp(argv[i], "--app") && i + 1 < argc)
+            app_rounds = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--stretch") && i + 1 < argc)
+            app_stretch = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--dump") && i + 1 < argc)
+            dump_path = argv[++i];
+        else if (!strcmp(argv[i], "--rom") && i + 1 < argc)
+            rom = argv[++i];
+        else if (!strcmp(argv[i], "--write") && i + 1 < argc)
+            out = argv[++i];
+        else if (!strcmp(argv[i], "--speeds") && i + 1 < argc) {
+            char *s = argv[++i];
+            n_speeds = 0;
+            while (*s && n_speeds < 16) {
+                speeds[n_speeds++] = strtod(s, &s);
+                if (*s == ',')
+                    s++;
+            }
+        } else
+            die("usage: turbotest [--build DIR] [--write FILE] [--speeds 1,2,3] [--app ROUNDS [--rom 48.rom]]");
+    }
+    if (app_rounds) {
+        distort_t d = { app_stretch, 0, 6 };
+        if (!rom) {
+            const char *la = getenv("LOCALAPPDATA");
+            snprintf(rom_buf, sizeof rom_buf, "%s/Programs/fuse/roms/48.rom", la ? la : ".");
+            rom = rom_buf;
+        }
+        return run_app(dir, rom, app_rounds, &d) ? 0 : 1;
+    }
+    load_harness(dir);
+    if (out && !(w = fopen(out, "w")))
+        die("can't write %s", out);
+    if (w)
+        fprintf(w, "; speeds.inc - made by host/turbo/turbotest; don't edit.\n"
+                   "; Per speed: name (4 chars), bit/s, the modem's pulse lengths in T-states\n"
+                   "; (zero, one, pilot, sync1, sync2, pilot pulses), the loader's\n"
+                   "; parameters (zx/lib/turbo.asm TB_*).\n");
+
+    printf("speed  bit/s   pulses 0/1   ok at  stretch       skew   params\n");
+    for (int k = 0; k < n_speeds; k++) {
+        tape_timing_t tm;
+        uint8_t p[TB_SIZE];
+        distort_t d = { 1.0, 0, 6 };
+        double lo = 1.0, hi = 1.0;
+        int skew = 0, ok;
+
+        scaled(speeds[k], &tm);
+        make_params(&tm, p);
+        memset(rec_bit, 0, sizeof rec_bit);
+        memset(rec_pair, 0, sizeof rec_pair);
+        memset(rec_sync, 0, sizeof rec_sync);
+        rec_on = 1;
+        ok = works(p, &tm, &d, tries);
+        rec_on = 0;
+        if (ok) {
+            for (d.stretch = 1.0; d.stretch > 0.3 && works(p, &tm, &d, tries); d.stretch -= 0.01)
+                lo = d.stretch;
+            for (d.stretch = 1.0; d.stretch < 3.0 && works(p, &tm, &d, tries); d.stretch += 0.01)
+                hi = d.stretch;
+            d.stretch = 1.0;
+            for (d.skew = 0; d.skew < 2000 && works(p, &tm, &d, tries); d.skew += 2)
+                skew = d.skew;
+        }
+        printf("%4.1fx  %5.0f  %4u/%-4u     %-5s  %.2f-%.2f    +-%-4d",
+               speeds[k], 3500000.0 / (tm.zero + tm.one), tm.zero, tm.one,
+               ok ? "yes" : "NO", lo, hi, skew);
+        for (int i = 0; i < TB_SIZE; i++)
+            printf(" %02X", p[i]);
+        printf("\n");
+        histo("bits", rec_bit);
+        histo("pairs", rec_pair);
+        histo("sync", rec_sync);
+        if (w && ok) {
+            char name[16];
+            snprintf(name, sizeof name, "%g", speeds[k]);
+            fprintf(w, "\tdb\t\"%-4.4s\"\n\tdw\t%ld\n\tdw\t%u,%u,%u,%u,%u,%u\n\tdb\t",
+                    name, lround(3500000.0 / (tm.zero + tm.one)),
+                    tm.zero, tm.one, tm.pilot, tm.sync1, tm.sync2, tm.pilot_data);
+            for (int i = 0; i < TB_SIZE; i++)
+                fprintf(w, "%s0x%02X", i ? "," : "", p[i]);
+            fprintf(w, "\t; stretch %.2f-%.2f, skew +-%d\n", lo, hi, skew);
+        }
+    }
+    if (w)
+        fclose(w);
+    return 0;
+}

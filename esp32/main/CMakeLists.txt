@@ -21,7 +21,10 @@ set(MENU_TAP ${ZX_OUT}/zxmenu.tap)
 set(WIFI_BIN ${ZX_OUT}/wifisetup.bin)
 set(VVV_BIN ${ZX_OUT}/vvv.bin)
 set(VVV_DIR ${REPO_DIR}/apps/zx-vvv/zx)
+set(LINKTEST_BIN ${ZX_OUT}/linktest.bin)
+set(LINKTEST_DIR ${REPO_DIR}/apps/linktest)
 file(GLOB ZX_LIB_SRCS ${ZX_DIR}/lib/*.asm ${SDK_DIR}/*.inc)
+file(GLOB VVV_SRCS ${VVV_DIR}/*.asm)
 add_custom_command(
     OUTPUT ${MENU_TAP}
     COMMAND ${SJASMPLUS} --nologo --inc=${ZX_DIR}/lib --inc=${SDK_DIR} ${ZX_DIR}/menu/main.asm
@@ -40,10 +43,21 @@ add_custom_command(
     OUTPUT ${VVV_BIN}
     COMMAND ${SJASMPLUS} --nologo --inc=${SDK_DIR} --inc=${VVV_DIR} ${VVV_DIR}/vvv.asm
     WORKING_DIRECTORY ${ZX_OUT}
-    DEPENDS ${VVV_DIR}/vvv.asm ${VVV_DIR}/url.asm ${VVV_DIR}/render.asm ${ZX_LIB_SRCS}
+    DEPENDS ${VVV_SRCS} ${ZX_LIB_SRCS}
     COMMENT "Assembling apps/zx-vvv -> vvv.bin"
     VERBATIM)
-add_custom_target(zxprograms DEPENDS ${MENU_TAP} ${WIFI_BIN} ${VVV_BIN})
+# The link speed test (M9a) uses zx/lib/turbo.asm directly until the menu
+# offers it (M9b).
+add_custom_command(
+    OUTPUT ${LINKTEST_BIN}
+    COMMAND ${SJASMPLUS} --nologo --inc=${SDK_DIR} --inc=${ZX_DIR}/lib --inc=${LINKTEST_DIR}
+            ${LINKTEST_DIR}/linktest.asm
+    WORKING_DIRECTORY ${ZX_OUT}
+    DEPENDS ${LINKTEST_DIR}/linktest.asm ${LINKTEST_DIR}/speeds.inc ${ZX_LIB_SRCS}
+    COMMENT "Assembling apps/linktest -> linktest.bin"
+    VERBATIM)
+add_custom_target(zxprograms DEPENDS ${MENU_TAP} ${WIFI_BIN} ${VVV_BIN} ${LINKTEST_BIN})
 target_add_binary_data(${COMPONENT_LIB} ${MENU_TAP} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${WIFI_BIN} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${VVV_BIN} BINARY DEPENDS zxprograms)
+target_add_binary_data(${COMPONENT_LIB} ${LINKTEST_BIN} BINARY DEPENDS zxprograms)

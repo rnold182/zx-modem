@@ -300,6 +300,58 @@ static void reply_basic_fetch(const uint8_t *a, size_t n)
                      len > 0xFFFF ? 0xFFFF : (uint16_t)len, res.truncated ? LINK_TRUNCATED : 0);
 }
 
+/* The test pattern of T (and of apps/linktest): 16 bytes each of 0x00, 0xFF
+ * and 0x55 (long runs of 0 and 1 bits, then alternating), then an 8-bit
+ * LFSR started at seed (never 0). */
+static void test_pattern(uint8_t *p, size_t n, uint8_t seed)
+{
+    uint8_t x = seed ? seed : 1;
+
+    for (size_t i = 0; i < n; i++) {
+        if (i < 48) {
+            p[i] = i < 16 ? 0x00 : i < 32 ? 0xFF : 0x55;
+            continue;
+        }
+        x = (x & 1) ? (uint8_t)((x >> 1) ^ 0xB8) : (uint8_t)(x >> 1);
+        p[i] = x;
+    }
+}
+
+/* T: [zero:2][one:2][pilot:2][sync1:2][sync2:2][pilots:2][len:2][seed]
+ * (T-states, pulses, bytes) -> one block, flag 0x91, of len bytes of the
+ * test pattern with those pulse lengths, and no header block (the caller
+ * knows the length). For measuring how fast a loader can go (M9a). */
+static void reply_test_signal(const uint8_t *a, size_t n)
+{
+    static uint8_t blk[8192 + 2];
+    static uint8_t payload[8192];
+    tape_timing_t tm;
+    size_t len;
+
+    if (n < 15) {
+        link_send_error("Bad request");
+        return;
+    }
+    tm.zero = a[0] | a[1] << 8;
+    tm.one = a[2] | a[3] << 8;
+    tm.pilot = a[4] | a[5] << 8;
+    tm.sync1 = a[6] | a[7] << 8;
+    tm.sync2 = a[8] | a[9] << 8;
+    tm.pilot_header = tm.pilot_data = a[10] | a[11] << 8;
+    tm.pause_ms = 200;
+    len = a[12] | a[13] << 8;
+    if (len < 1 || len > sizeof payload || tm.zero < 50 || tm.one < 50 || tm.pilot < 50 ||
+        tm.sync1 < 50 || tm.sync2 < 50 || tm.pilot_data < 16) {
+        link_send_error("Bad request");
+        return;
+    }
+    test_pattern(payload, len, a[14]);
+    len = tape_make_block(DATA_FLAG, payload, len, blk, sizeof blk);
+    ESP_LOGI(TAG, "test signal: %u bytes, pulses %u/%u T, pilot %u x %u T",
+             (unsigned)(len - 2), tm.zero, tm.one, tm.pilot_data, tm.pilot);
+    ESP_ERROR_CHECK(tapeio_tx_block(blk, len, &tm));
+}
+
 static void handle_request(const uint8_t *blk, size_t len)
 {
     /* blk = flag, payload, checksum; payload = service, command, arguments */
@@ -329,6 +381,8 @@ static void handle_request(const uint8_t *blk, size_t len)
         reply_join(args, nargs);
     else if (cmd == 'O')
         reply_overlay(args, nargs);
+    else if (cmd == 'T')
+        reply_test_signal(args, nargs);
     else
         link_send_error("Unknown request");
 }

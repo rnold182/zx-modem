@@ -128,7 +128,8 @@ system `O <id>`. Ids are permanent.
 | 1 | Wi-Fi Setup | `apps/wifisetup/` |
 | 2 | zx-vvv (the 8TML browser) | `apps/zx-vvv/` |
 | 3 | Tape Loader (LAN) | *(planned)* |
-| 4-127 | more apps | assigned here |
+| 4 | Link Speed Test | `apps/linktest/` |
+| 5-127 | more apps | assigned here |
 
 ## 5. Framing
 
@@ -179,6 +180,7 @@ planned until tape errors show up in use)*.
 | `J` | see below | join Wi-Fi: `wifi` (type 5), or `error` with the reason |
 | `F` | `[index]` | forget a saved network: `netlist` (the last scan, not rescanned), or `error` |
 | `O` | `[app id]` | app code (type 6), or `error` (`No such app`, `Coming soon`) |
+| `T` | see below | a test signal: one block, no header (firmware 0.9) |
 
 **`info` data (type 7):**
 
@@ -229,6 +231,17 @@ with data `[ip0][ip1][ip2][ip3]`. On failure the reply is `error` with one
 of `Wrong password`, `Network not found`, `No IP address`,
 `Could not connect`, `Scan again`, and the modem goes back to its saved
 networks.
+
+**`T` arguments** (a test signal, for measuring how fast a client's loader
+can go): `[zero:2] [one:2] [pilot:2] [sync1:2] [sync2:2] [pilots:2] [len:2]
+[seed]`, little-endian; pulse lengths in T-states (each at least 50), the
+pilot's pulse count (at least 16), the length in bytes (1-8192). The reply
+is one block, flag `0x91`, with no header block before it (the client knows
+the length): `len` bytes of the test pattern, sent with those pulse lengths
+and two pulses per bit as usual. The pattern: 16 bytes each of `0x00`,
+`0xFF` and `0x55`, then an 8-bit LFSR started at `seed` (0 counts as 1):
+each byte is the last shifted right once, XORed with `0xB8` if the bit
+shifted out was 1. A bad `T` gets an `error` reply at ROM speed.
 
 **Saved networks:** whenever it isn't connected, the modem scans and joins
 the strongest saved network in range, and looks again every 10 s. A network

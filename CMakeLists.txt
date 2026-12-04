@@ -110,8 +110,30 @@ if(SJASMPLUS)
         DEPENDS ${ZXMENU_TAP} ${VVV_BIN} ${VVV_DIR}/host/fuzz/mkmap.py
         COMMENT "Code map for zxfuzz -> zx.map"
         VERBATIM)
+    # M9a: the link speed test app, and the turbo loader on its own for
+    # host/turbo/turbotest.
+    set(LINKTEST_BIN ${CMAKE_BINARY_DIR}/linktest.bin)
+    add_custom_command(
+        OUTPUT ${LINKTEST_BIN}
+        COMMAND ${SJASMPLUS} --nologo --inc=${CMAKE_SOURCE_DIR}/sdk --inc=${CMAKE_SOURCE_DIR}/zx/lib
+                --inc=${CMAKE_SOURCE_DIR}/apps/linktest --lst=linktest.lst --sym=linktest.sym
+                ${CMAKE_SOURCE_DIR}/apps/linktest/linktest.asm
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+        DEPENDS ${CMAKE_SOURCE_DIR}/apps/linktest/linktest.asm
+                ${CMAKE_SOURCE_DIR}/apps/linktest/speeds.inc ${ZX_LIB_SRCS}
+        COMMENT "Assembling apps/linktest -> linktest.bin"
+        VERBATIM)
+    set(TURBO_HARNESS ${CMAKE_BINARY_DIR}/turbo_harness.bin)
+    add_custom_command(
+        OUTPUT ${TURBO_HARNESS}
+        COMMAND ${SJASMPLUS} --nologo --inc=${CMAKE_SOURCE_DIR}/zx/lib --sym=turbo_harness.sym
+                ${CMAKE_SOURCE_DIR}/host/turbo/harness.asm
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+        DEPENDS ${CMAKE_SOURCE_DIR}/host/turbo/harness.asm ${CMAKE_SOURCE_DIR}/zx/lib/turbo.asm
+        COMMENT "Assembling host/turbo/harness -> turbo_harness.bin"
+        VERBATIM)
     add_custom_target(zx ALL DEPENDS ${MODEMTEST_TAP} ${ZXMENU_TAP} ${WIFISETUP_BIN} ${FETCHDEMO_TAP}
-                      ${VVV_BIN} ${URLTEST_BIN} ${ZX_MAP})
+                      ${VVV_BIN} ${URLTEST_BIN} ${ZX_MAP} ${TURBO_HARNESS} ${LINKTEST_BIN})
 else()
     message(STATUS "sjasmplus not found: skipping zx/ targets (install it and re-run cmake)")
 endif()
