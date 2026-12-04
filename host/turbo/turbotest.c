@@ -490,6 +490,165 @@ static int run_app(const char *dir, const char *rom, int rounds, const distort_t
     return ok;
 }
 
+/* ---- The menu's link_receive with fast replies (M9b) ----------------- */
+
+/* The modem's timings (esp32/main/link.c): ROM replies, fast replies. */
+static const tape_timing_t rom_reply = { 2168, 667, 735, 855, 1710, 3223, 3223, 200 };
+static const tape_timing_t fast_reply = { 542, 167, 184, 214, 428, 256, 256, 50 };
+
+static uint64_t edge_buf[2000000];
+
+/* Append one block's edges from time t; returns when its pause ends. */
+static uint64_t append_block(uint64_t t, const tape_timing_t *tm, const uint8_t *blk, size_t len,
+                             const distort_t *d)
+{
+    tape_enc_t e;
+    tape_pulse_t p;
+
+    tape_enc_init(&e, tm, blk, len);
+    while (tape_enc_next(&e, &p) && n_edges < sizeof edge_buf / sizeof edge_buf[0]) {
+        double dur = p.tstates * d->stretch;
+        if (d->jitter)
+            dur += (int)(rnd() % (2 * d->jitter + 1)) - d->jitter;
+        edge_buf[n_edges++] = t;
+        if (p.pause)
+            return t + (uint64_t)tm->pause_ms * 3500;
+        t += (uint64_t)(dur < 1 ? 1 : dur);
+    }
+    return t;
+}
+
+/* A reply as the modem sends it: a 10-byte header block, a data block.
+ * damage: 1 = the header's checksum wrong, 2 = the data's. */
+static void send_reply(uint64_t t, const tape_timing_t *tm, const uint8_t *data, size_t len,
+                       int damage, const distort_t *d)
+{
+    static uint8_t blk[8200];
+    uint8_t hdr[10] = { 0, 1, (uint8_t)len, (uint8_t)(len >> 8), (uint8_t)len,
+                        (uint8_t)(len >> 8), 0, 1, 200, 0 }, hblk[12];
+
+    edges = edge_buf;
+    n_edges = edge_i = 0;
+    tape_make_block(0x90, hdr, sizeof hdr, hblk, sizeof hblk);
+    if (damage == 1)
+        hblk[5] ^= 0x10;
+    t = append_block(t, tm, hblk, sizeof hblk, d);
+    tape_make_block(0x91, data, len, blk, sizeof blk);
+    if (damage == 2)
+        blk[len / 2] ^= 0x01;
+    append_block(t, tm, blk, len + 2, d);
+}
+
+/* One case: the menu asks with link_set_fast(1), link_request, link_receive;
+ * the harness answers fast (damaged as told), then answers system R at ROM
+ * speed. Returns 1 if the reply arrived right and the requests were the
+ * ones expected. */
+static int link_case(const char *name, int damage, const distort_t *d,
+                     uint16_t s_set_fast, uint16_t s_request, uint16_t s_request_flag,
+                     uint16_t s_receive)
+{
+    static uint8_t body[6000];
+    uint8_t stub[64];
+    size_t k = 0, len = sizeof body;
+    char log[200] = "";
+    uint16_t pc;
+    uint64_t limit;
+    int n_req = 0, good;
+
+    for (size_t i = 0; i < len; i++)
+        body[i] = (uint8_t)rnd();
+    /* the stub at 0xF000: ld a,1 / call link_set_fast / ld hl,0xF100 /
+     * ld bc,2 / call link_request / ld ix,0xA000 / ld de,len /
+     * call link_receive / ld (0xF110),a / ld (0xF112),bc / ld a,0 / rla /
+     * ld (0xF111),a / jr $ */
+#define B(x) stub[k++] = (uint8_t)(x)
+#define W(x) (B((x) & 0xFF), B((x) >> 8))
+    B(0x3E); B(1); B(0xCD); W(s_set_fast);
+    B(0x21); W(0xF100); B(0x01); W(2); B(0xCD); W(s_request);
+    B(0xDD); B(0x21); W(0xA000); B(0x11); W(len); B(0xCD); W(s_receive);
+    B(0x32); W(0xF110); B(0xED); B(0x43); W(0xF112);
+    B(0x3E); B(0); B(0x17); B(0x32); W(0xF111);
+    B(0x18); B(0xFE);
+#undef B
+#undef W
+    memcpy(mem + 0xF000, stub, k);
+    mem[0xF100] = 0x01;
+    mem[0xF101] = 'G';
+    memset(mem + 0xA000, 0, len);
+    cpu.sp = 0x7F00;
+    pins = z80_prefetch(&cpu, 0xF000);
+    pc = step();
+    n_edges = edge_i = 0;
+    limit = T + 3500000ull * 120;
+    while (pc != (uint16_t)(0xF000 + k - 2) && T < limit) {
+        if (pc == s_request_flag) {         /* the modem hears a request */
+            uint8_t flag = cpu.a;
+            const uint8_t *r = mem + cpu.hl;
+            n_req++;
+            snprintf(log + strlen(log), sizeof log - strlen(log), " %02X:%c", flag, r[1]);
+            if (r[0] == 0x01 && r[1] == 'G')
+                send_reply(T + 35000, flag == 0x81 ? &fast_reply : &rom_reply, body, len, damage, d);
+            else if (r[0] == 0x00 && r[1] == 'R')
+                send_reply(T + 35000, &rom_reply, body, len, 0, d);
+            pins = z80_prefetch(&cpu, pop16());
+        }
+        pc = step();
+    }
+    good = T < limit && mem[0xF111] && mem[0xF110] == 0 &&
+           (size_t)(mem[0xF112] | mem[0xF113] << 8) == len && !memcmp(mem + 0xA000, body, len);
+    /* expected: one fast request; after damage, then one R at ROM speed */
+    good = good && n_req == (damage ? 2 : 1) &&
+           !strcmp(log, damage ? " 81:G 80:R" : " 81:G");
+    printf("  %-28s %s  requests:%s  %.1f s\n", name, good ? "ok  " : "FAIL", log,
+           (double)T / 3500000);
+    return good;
+}
+
+static int run_link(const char *dir, const char *rom)
+{
+    char path[600];
+    uint16_t s_set_fast, s_request, s_request_flag, s_receive;
+    distort_t d = { 1.0, 0, 6 };
+    int ok = 1;
+    static uint8_t booted[65536];
+
+    memset(mem, 0, sizeof mem);
+    if (read_file(rom, mem, 16384) != 16384)
+        die("no 48K ROM at %s (--rom)", rom);
+    with_int = 1;
+    frame_phase = 0;
+    T = 0;
+    n_edges = edge_i = 0;
+    level = 0;
+    pins = z80_init(&cpu);
+    while (T < 150ull * FRAME_T)
+        tick();
+    snprintf(path, sizeof path, "%s/zxmenu.tap", dir);
+    load_tap_code(path);
+    snprintf(path, sizeof path, "%s/menu.sym", dir);
+    s_set_fast = sym(path, "link_set_fast");
+    s_request = sym(path, "link_request");
+    s_request_flag = sym(path, "link_request_flag");
+    s_receive = sym(path, "link_receive");
+    memcpy(booted, mem, sizeof mem);
+    printf("menu link_receive, fast replies:\n");
+    static const struct { const char *name; int damage; } cases[] = {
+        { "fast reply", 0 },
+        { "fast header damaged -> R", 1 },
+        { "fast data damaged -> R", 2 },
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        uint64_t t0 = T;
+        memcpy(mem, booted, sizeof mem);
+        T = t0;
+        ok &= link_case(cases[i].name, cases[i].damage, &d, s_set_fast, s_request,
+                        s_request_flag, s_receive);
+        T = 0;
+    }
+    with_int = 0;
+    return ok;
+}
+
 static void histo(const char *what, const int *h)
 {
     printf("      %-6s", what);
@@ -503,7 +662,7 @@ int main(int argc, char **argv)
 {
     const char *dir = "build", *out = NULL, *rom = NULL;
     char rom_buf[512];
-    int app_rounds = 0;
+    int app_rounds = 0, link_mode = 0;
     double app_stretch = 1.0;
     double speeds[16] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     int n_speeds = 8, tries = 6;
@@ -514,6 +673,8 @@ int main(int argc, char **argv)
             dir = argv[++i];
         else if (!strcmp(argv[i], "--app") && i + 1 < argc)
             app_rounds = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--link"))
+            link_mode = 1;
         else if (!strcmp(argv[i], "--stretch") && i + 1 < argc)
             app_stretch = atof(argv[++i]);
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc)
@@ -533,13 +694,15 @@ int main(int argc, char **argv)
         } else
             die("usage: turbotest [--build DIR] [--write FILE] [--speeds 1,2,3] [--app ROUNDS [--rom 48.rom]]");
     }
+    if (!rom) {
+        const char *la = getenv("LOCALAPPDATA");
+        snprintf(rom_buf, sizeof rom_buf, "%s/Programs/fuse/roms/48.rom", la ? la : ".");
+        rom = rom_buf;
+    }
+    if (link_mode)
+        return run_link(dir, rom) ? 0 : 1;
     if (app_rounds) {
         distort_t d = { app_stretch, 0, 6 };
-        if (!rom) {
-            const char *la = getenv("LOCALAPPDATA");
-            snprintf(rom_buf, sizeof rom_buf, "%s/Programs/fuse/roms/48.rom", la ? la : ".");
-            rom = rom_buf;
-        }
         return run_app(dir, rom, app_rounds, &d) ? 0 : 1;
     }
     load_harness(dir);

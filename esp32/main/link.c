@@ -48,7 +48,28 @@ static const tape_timing_t s_reply_timing = {
     .pilot_header = 3223, .pilot_data = 3223, .pause_ms = 200,
 };
 
+/* Fast replies (M9b): for a request with flag 0x81, four times the ROM's
+ * speed, a 256-pulse pilot (~0.04 s) and short pauses; the menu's loader
+ * (zx/lib/turbo.asm) is set up for exactly these (docs/link-protocol.md
+ * 2.1). The 48K loaded them without an error in the M9a speed test. */
+static const tape_timing_t s_fast_timing = {
+    .pilot = 542, .sync1 = 167, .sync2 = 184, .zero = 214, .one = 428,
+    .pilot_header = 256, .pilot_data = 256, .pause_ms = 50,
+};
+
 static const char *TAG = "link";
+static const tape_timing_t *s_timing = &s_reply_timing;    /* this reply's */
+
+/* The last reply, kept for system R (resend at ROM speed after a fast reply
+ * didn't load): never fetched again, so a form is never sent twice. */
+static struct {
+    uint8_t *data;
+    size_t len;
+    uint8_t type, flags;
+    uint16_t http, field45;
+    bool valid;
+} s_last;
+static bool s_resending;
 static QueueHandle_t s_jobs;
 static volatile bool s_sending;
 
@@ -64,7 +85,7 @@ static void send_block(uint8_t flag, const uint8_t *p, size_t n)
         return;
     }
     len = tape_make_block(flag, p, n, blk, n + 2);
-    ESP_ERROR_CHECK(tapeio_tx_block(blk, len, &s_reply_timing));
+    ESP_ERROR_CHECK(tapeio_tx_block(blk, len, s_timing));
     free(blk);
 }
 
@@ -79,6 +100,19 @@ void link_send_ex(uint8_t type, const uint8_t *data, size_t len,
     size_t chunk = CHUNK_MAX;
     size_t off = 0;
     uint8_t idx = 0;
+
+    if (!s_resending) {                     /* keep a copy for system R */
+        free(s_last.data);
+        s_last.data = len ? malloc(len) : NULL;
+        s_last.valid = !len || s_last.data;
+        if (s_last.data)
+            memcpy(s_last.data, data, len);
+        s_last.len = len;
+        s_last.type = type;
+        s_last.flags = flags;
+        s_last.http = http;
+        s_last.field45 = field45;
+    }
 
     do {
         size_t n = len - off > chunk ? chunk : len - off;
@@ -352,6 +386,20 @@ static void reply_test_signal(const uint8_t *a, size_t n)
     ESP_ERROR_CHECK(tapeio_tx_block(blk, len, &tm));
 }
 
+/* R: the last reply again, at ROM speed. */
+static void reply_resend(void)
+{
+    if (!s_last.valid) {
+        link_send_error("Nothing to resend");
+        return;
+    }
+    ESP_LOGI(TAG, "resending the last reply (type %u, %u bytes) at ROM speed",
+             s_last.type, (unsigned)s_last.len);
+    s_resending = true;
+    link_send_ex(s_last.type, s_last.data, s_last.len, s_last.http, s_last.field45, s_last.flags);
+    s_resending = false;
+}
+
 static void handle_request(const uint8_t *blk, size_t len)
 {
     /* blk = flag, payload, checksum; payload = service, command, arguments */
@@ -363,8 +411,12 @@ static void handle_request(const uint8_t *blk, size_t len)
     const uint8_t *args = blk + 3;
     size_t nargs = len - 4;
 
-    ESP_LOGI(TAG, "request: service %u, command '%c', %u byte(s) of arguments",
-             svc, cmd >= 32 && cmd < 127 ? cmd : '?', (unsigned)nargs);
+    /* flag 0x81: the client loads fast replies (firmware 0.10) */
+    s_timing = blk[0] == 0x81 ? &s_fast_timing : &s_reply_timing;
+
+    ESP_LOGI(TAG, "request: service %u, command '%c', %u byte(s) of arguments%s",
+             svc, cmd >= 32 && cmd < 127 ? cmd : '?', (unsigned)nargs,
+             blk[0] == 0x81 ? ", fast reply" : "");
     if (svc == SVC_BASIC && cmd == 'F')
         reply_basic_fetch(args, nargs);
     else if (svc == SVC_HTTP)
@@ -383,6 +435,10 @@ static void handle_request(const uint8_t *blk, size_t len)
         reply_overlay(args, nargs);
     else if (cmd == 'T')
         reply_test_signal(args, nargs);
+    else if (cmd == 'R') {
+        s_timing = &s_reply_timing;
+        reply_resend();
+    }
     else
         link_send_error("Unknown request");
 }

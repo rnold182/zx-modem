@@ -10,6 +10,8 @@
 h_main:
 	ld	hl,h_params
 	call	turbo_setup
+	ld	hl,TB_WAIT
+	ld	(tb_limit),hl
 	ld	ix,0xC000
 	ld	de,(h_len)
 	ld	a,(h_flag)

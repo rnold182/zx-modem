@@ -83,8 +83,11 @@ All routines keep IY; the screen and UI routines also keep IX, while
 `link_request` and `link_receive` change it. Unless noted, AF, BC, DE and HL
 may change.
 `link_receive` error codes: 1 tape error in a header, 2 SPACE pressed,
-3 response longer than the buffer, 4 tape error in data. `link_request` and
-`link_receive` each take about 2-3 s of tape time per block.
+3 response longer than the buffer, 4 tape error in data. `link_request`
+takes about 2-3 s of tape time. `link_receive` too with older firmware; from
+firmware 0.10 the menu asks for fast replies (four times the ROM's speed,
+a pilot of ~0.04 s instead of 2 s) and, if one doesn't load, gets it again
+at ROM speed by itself (`docs/link-protocol.md` 2.1). Apps don't change.
 
 Colours, glyph numbers and key codes the menu uses are in `sdk/ui.inc` and
 `sdk/zxsys.inc`.

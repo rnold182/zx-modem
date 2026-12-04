@@ -16,7 +16,9 @@
 ;   the pilot;
 ; - no 1 s wait after the first edge, and only TB_PAIRS pilot pairs are
 ;   needed (the ROM: 256), so the modem's pilot can be ~0.05 s, not 2 s;
-; - waiting for the pilot gives up after about 4 s (TB_ERR_NONE);
+; - waiting for the pilot gives up after tb_limit edge tries (TB_ERR_NONE;
+;   0 = 65536, about 3.5 minutes: the menu waits like the ROM, for a slow
+;   fetch or a Wi-Fi join; the speed test sets TB_WAIT, about 4 s);
 ; - it always loads (no VERIFY).
 ; The OUTs to port 0xFE are the ROM's (border stripes, MIC bit 3 set): the EAR
 ; bit a 48K reads depends on them.
@@ -80,7 +82,7 @@ turbo_load:
 	push	hl
 	ld	a,TB_ERR_NONE
 	ld	(tb_err),a
-	ld	hl,TB_WAIT
+	ld	hl,(tb_limit)
 	ld	(tb_wait),hl
 	ld	a,0x0F			; border white, MIC off
 	out	(0xFE),a
@@ -231,4 +233,5 @@ tb_p_delay:
 	ret
 
 tb_err:		db	0
+tb_limit:	dw	0			; edge tries while waiting for a pilot
 tb_wait:	dw	0

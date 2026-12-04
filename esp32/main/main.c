@@ -4,7 +4,7 @@
  * PLAY (short press): plays the ZX MODEM menu into EAR (type LOAD "" first).
  * PLAY (hold 2-5 s):  plays the tape test program instead (see testtape.c).
  * PLAY (hold 5 s+):   forgets all saved Wi-Fi networks.
- * Requests from the Spectrum (flag 0x80) are answered by link.c; any other
+ * Requests from the Spectrum (flag 0x80, or 0x81 for a fast reply) are answered by link.c; any other
  * block it SAVEs is decoded and logged.
  *
  * LED: blue = sending, yellow = receiving, then green (good block) or red
@@ -63,7 +63,7 @@ static void on_block(tape_dec_event_t ev, const uint8_t *b, size_t len)
 
     s_result_ok = ev == TAPE_DEC_BLOCK_OK;
     s_result_until = esp_timer_get_time() + 2000000;
-    if (ev == TAPE_DEC_BLOCK_OK && b[0] == 0x80) {
+    if (ev == TAPE_DEC_BLOCK_OK && (b[0] == 0x80 || b[0] == 0x81)) {  /* 0x81: fast reply */
         link_post_request(b, len);
         return;
     }

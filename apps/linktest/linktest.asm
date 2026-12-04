@@ -101,6 +101,8 @@ one_test:
 	ld	de,REC_PARAMS
 	add	hl,de
 	call	turbo_setup
+	ld	hl,TB_WAIT		; give up after ~4 s
+	ld	(tb_limit),hl
 	ld	ix,BUF
 	ld	de,TEST_LEN
 	ld	a,0x91

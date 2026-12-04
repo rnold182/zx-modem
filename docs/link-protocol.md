@@ -49,7 +49,25 @@ Pilot length:
 Responses can't use a shorter pilot: after the first edge, `LD-BYTES` waits
 almost 1 s on purpose (`LD-WAIT`, ROM 0571), then needs 256 pairs of pilot
 pulses (~0.32 s). A pilot under ~2200 pulses is over before the ROM starts
-listening. Only a client's own loader can shorten it *(planned, M6)*.
+listening. Only a client's own loader can shorten it: fast replies.
+
+**Fast replies** (firmware 0.10): a request with flag `0x81` gets its
+response at four times the ROM's speed, for a client with its own loader
+(the menu's `zx/lib/turbo.asm`, set up for exactly these):
+
+| Element | T-states |
+|---|---|
+| pilot pulse | 542 |
+| sync 1 / sync 2 | 167 / 184 |
+| bit 0 / bit 1 (each of two pulses) | 214 / 428 |
+| pilot | 256 pulses (~0.04 s) |
+| silence after each block | 50 ms |
+
+5452 bit/s on average, the ROM's 1365. Ask for them only from firmware 0.10
+on (the `info` reply's version): older firmware ignores a `0x81` block. If
+a fast response doesn't load, ask for it again at ROM speed with system `R`
+(§6.1) once the modem has gone quiet (~0.25 s without an edge); don't repeat
+the request, which would fetch again (and send a form twice).
 
 Polarity doesn't matter; both sides time the gaps between edges.
 
@@ -76,11 +94,12 @@ with a fixed-size header block (§5).
 |---|---|---|
 | `0x00` / `0xFF` | modem -> Spectrum | ROM header/data (bootstrap tape only) |
 | `0x80` | client -> modem | request |
+| `0x81` | client -> modem | request; respond fast (§2.1, firmware 0.10) |
 | `0x90` | modem -> client | response header (10 bytes) |
 | `0x91` | modem -> client | response data chunk |
 
 Other flags from the Spectrum (a normal `SAVE`) are not requests; the modem
-only logs them. Flags `0x81`-`0x8F` and `0x92`-`0x9F` are reserved.
+only logs them. Flags `0x82`-`0x8F` and `0x92`-`0x9F` are reserved.
 
 ## 4. Registry
 
@@ -181,6 +200,7 @@ planned until tape errors show up in use)*.
 | `F` | `[index]` | forget a saved network: `netlist` (the last scan, not rescanned), or `error` |
 | `O` | `[app id]` | app code (type 6), or `error` (`No such app`, `Coming soon`) |
 | `T` | see below | a test signal: one block, no header (firmware 0.9) |
+| `R` | none | the last response again, at ROM speed (firmware 0.10): after a fast response didn't load. `error` `Nothing to resend` if there is none |
 
 **`info` data (type 7):**
 

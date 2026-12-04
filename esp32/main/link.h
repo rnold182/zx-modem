@@ -7,7 +7,7 @@
 #include "esp_err.h"
 
 #define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 9
+#define FW_VERSION_MINOR 10
 #define PROTO_VERSION    1
 
 /* The tape task: the only user of the transmitter. It answers requests and

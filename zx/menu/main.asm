@@ -541,6 +541,17 @@ fetch_status:
 	call	add_a_hl
 	call	parse_apps
 	call	add_builtins
+	ld	a,(info+I_FW_MAJ)	; firmware 0.10 or later: fast replies
+	or	a
+	ld	a,1
+	jr	nz,.fast
+	ld	a,(info+I_FW_MIN)
+	cp	10
+	ld	a,0
+	jr	c,.fast
+	inc	a
+.fast:
+	call	link_set_fast
 	ld	a,(FRAMES)		; the clock starts counting from now
 	ld	(frames_last),a
 	xor	a
@@ -992,14 +1003,18 @@ pool_ptr:	dw	0
 
 	include	"screen.asm"
 	include	"net.asm"
+	include	"turbo.asm"
 	include	"basic.asm"
 	include	"ui.asm"
 
 code_end:
 
 ; Buffers past code_end: reserved, not saved to tape.
-basic_req:	ds	4+255
-rxbuf:		ds	RXBUF_SIZE
+; basic_req (the BASIC fetch's request) and rxbuf (system V's reply, read
+; only inside fetch_status) are never in use at once: they share.
+basic_req:
+rxbuf:		ds	4+255
+	ASSERT	RXBUF_SIZE <= 4+255
 name_pool:	ds	MAX_APPS*25
 	ASSERT	$ <= sdk.APP_SPARE		; 0x9000-0x9FFF belongs to the running app
 
