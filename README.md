@@ -178,8 +178,8 @@ let go.
 `/dev/cu.usbmodem…` on a Mac):
 
 ```
-esptool.py --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 zx-modem-0.8-esp32s3.bin
-esptool.py --chip esp32s3 -p COM5 -b 460800 write_flash 0x10000 zx-modem-0.8-esp32s3-app.bin
+esptool.py --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 zx-modem-0.9-esp32s3.bin
+esptool.py --chip esp32s3 -p COM5 -b 460800 write_flash 0x10000 zx-modem-0.9-esp32s3-app.bin
 ```
 
 The first line is a first install, the second an update (esptool 5 also
