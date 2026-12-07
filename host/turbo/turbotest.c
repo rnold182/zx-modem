@@ -501,7 +501,7 @@ static int run_app(const char *dir, const char *rom, int rounds, const distort_t
 static const tape_timing_t rom_reply = { 2168, 667, 735, 855, 1710, 3223, 3223, 200 };
 static const tape_timing_t fast_reply = { 542, 167, 184, 214, 428, 256, 256, 50 };
 
-static uint64_t edge_buf[2000000];
+static uint64_t edge_buf[8000000];      /* a 350 KB multi-load tape */
 
 /* Append one block's edges from time t; returns when its pause ends. */
 static uint64_t append_block(uint64_t t, const tape_timing_t *tm, const uint8_t *blk, size_t len,
@@ -748,6 +748,181 @@ static int boot_case(const char *name, const char *rom, const char *tap_path,
     return good;
 }
 
+/* ---- A tape image through the TZX player (the tape service, ZXDB) ------ */
+
+/* Edges for a whole .tzx/.tap from t, as the modem plays it; at a "stop the
+ * tape" point it waits 2 s (PLAY pressed again). Returns the end, or 0 if
+ * the player refused the file. */
+static uint64_t stop_at[64];                /* when the tape stopped */
+
+static uint64_t tape_edges(uint64_t t, const uint8_t *img, size_t n, int *stops)
+{
+    tzx_t z;
+    tape_pulse_t p;
+    int lvl = 0, r;
+
+    edges = edge_buf;
+    n_edges = edge_i = 0;
+    level = 0;
+    tzx_init(&z, img, n);
+    while ((r = tzx_next(&z, &p)) != TZX_END) {
+        if (r == TZX_ERROR)
+            return 0;
+        if (r == TZX_STOP) {                /* a key for the game, then PLAY */
+            if (*stops < 64)
+                stop_at[*stops] = t;
+            (*stops)++;
+            t += 3 * 3500000ull;
+            continue;
+        }
+        if (n_edges >= sizeof edge_buf / sizeof edge_buf[0])
+            die("tape too long for the edge buffer");
+        if (p.level == TAPE_LVL_TOGGLE || (p.level == TAPE_LVL_HIGH) != lvl) {
+            edge_buf[n_edges++] = t;
+            lvl ^= 1;
+        }
+        t += p.tstates ? p.tstates : 1;
+    }
+    return t;
+}
+
+/* LOAD "" and play a tape image into the emulated 48K, then a few seconds
+ * more. Reports a ROM error ("R Tape loading error" and the like) and where
+ * the program runs at the end; 1 = loaded (no error, not in the ROM's tape
+ * routines at the end). The screen goes to --dump (a .scr). */
+static uint16_t launch_at;                  /* --launch: the app's start_load */
+static const char *launch_dir;
+static int boot_to_menu(const char *dir, const char *rom);
+
+static int run_tape(const char *path, const char *rom, double extra)
+{
+    static uint8_t img[1 << 20];
+    static const int load_keys[][2] = {
+        { 6 * 8 + 3, -1 }, { 7 * 8 + 1, 5 * 8 + 0 }, { 7 * 8 + 1, 5 * 8 + 0 }, { 6 * 8 + 0, -1 },
+    };
+    long n = read_file(path, img, sizeof img);
+    tzx_info_t info;
+    uint64_t end;
+    uint16_t pc = 0;
+    int stops = 0, last_report = -1, good;
+    const char *tp = getenv("TT_PC");
+    uint16_t trace_pc = tp ? (uint16_t)strtol(tp, NULL, 16) : 0;
+    int traced = 0;
+    int getenv_ppc = getenv("TT_PPC") != NULL, n_ppc = 0;
+
+    if (n <= 0 || n == (long)sizeof img)
+        die("no %s (or too big)", path);
+    if (tzx_scan(img, (size_t)n, &info) != TZX_END) {
+        printf("  %s: REFUSED, block %u (ID %02X)\n", path, (unsigned)info.bad_block, info.bad_id);
+        return 0;
+    }
+    memset(mem, 0, sizeof mem);
+    if (read_file(rom, mem, 16384) != 16384)
+        die("no 48K ROM at %s (--rom)", rom);
+    with_int = 1;
+    frame_phase = 0;
+    T = 0;
+    edges = edge_buf;
+    n_edges = edge_i = 0;
+    level = 0;
+    pins = z80_init(&cpu);
+    if (launch_at) {
+        /* as the ZXDB Loader does it: the menu runs (started by the fast
+         * start's BASIC line), the app is in, and P was sent: start_load */
+        char app[600];
+        if (!boot_to_menu(launch_dir, rom))
+            die("the fast start didn't reach the menu");
+        with_int = 1;
+        snprintf(app, sizeof app, "%s/zxdb.bin", launch_dir);
+        if (read_file(app, mem + 0xA000, 0xFF58 - 0xA000) <= 0)
+            die("no %s", app);
+        pins = z80_prefetch(&cpu, launch_at);
+        end = tape_edges(T + 3500000, img, (size_t)n, &stops);
+    } else {
+        while (T < 200ull * FRAME_T)
+            step();
+        type_keys(load_keys, 4);
+        end = tape_edges(T + 1750000, img, (size_t)n, &stops);
+    }
+    end += (uint64_t)(extra * 3500000);
+    while (T < end) {
+        int down = 0;
+        for (int i = 0; i < stops && i < 64; i++)   /* ENTER 1-1.2 s after a stop */
+            if (T >= stop_at[i] + 3500000 && T < stop_at[i] + 4200000)
+                down = 1;
+        key_rows[6] = down ? 0xFE : 0xFF;
+        pc = step();
+        if (getenv_ppc) {                   /* TT_PPC: BASIC line changes */
+            static unsigned last = 0x10000;
+            unsigned l = mem[0x5C45] | mem[0x5C46] << 8;
+            if (l != last && n_ppc < 40) {
+                n_ppc++;
+                fprintf(stderr, "  %.2f s line %u (NEWPPC %u NSPPC %u ERR_SP %04X)\n",
+                        (double)T / 3500000, l, mem[0x5C42] | mem[0x5C43] << 8, mem[0x5C44],
+                        mem[0x5C3D] | mem[0x5C3E] << 8);
+                last = l;
+                if (l == 0 && mem[0x5C44] == 0 && getenv("TT_DUMP")) {
+                    FILE *f = fopen(getenv("TT_DUMP"), "wb");
+                    if (f) {
+                        fwrite(mem, 1, sizeof mem, f);
+                        fclose(f);
+                    }
+                }
+            }
+        }
+        if (trace_pc && pc == trace_pc && !traced++)   /* TT_PC=hex: where from */
+            fprintf(stderr, "PC %04X at %.2f s: line %u statement %u, SP %04X, ERR_SP %04X\n",
+                    pc, (double)T / 3500000, mem[0x5C45] | mem[0x5C46] << 8, mem[0x5C47],
+                    cpu.sp, mem[0x5C3D] | mem[0x5C3E] << 8);
+        if (trace_pc && pc == trace_pc && traced == 1 && getenv("TT_DUMP")) {
+            FILE *f = fopen(getenv("TT_DUMP"), "wb");
+            if (f) {
+                fwrite(mem, 1, sizeof mem, f);
+                fclose(f);
+            }
+            traced++;
+        }
+        if (pc == 0x1303) {                 /* MAIN-4: the ROM prints a report */
+            last_report = mem[0x5C3A];
+        }
+    }
+    good = last_report != 0x1A && !(pc >= 0x0556 && pc < 0x0605);
+    printf("  %-44.44s %s  %s, %u blocks, %u s, %d stop(s); end PC %04X%s", path,
+           good ? "ok  " : "FAIL", info.tzx ? "tzx" : "tap", (unsigned)info.blocks,
+           (unsigned)info.seconds, stops, pc, pc < 0x4000 ? " (ROM)" : "");
+    if (last_report >= 0)
+        printf(", report %c", last_report == 0xFF ? '0' : last_report < 9 ? '1' + last_report
+                                                 : 'A' + last_report - 9);
+    printf("\n");
+    if (dump_path) {
+        FILE *f = fopen(dump_path, "wb");
+        if (f) {
+            fwrite(mem + 0x4000, 1, 6912, f);
+            fclose(f);
+        }
+    }
+    with_int = 0;
+    return good;
+}
+
+/* The fast start up to the menu's first instruction (PC 0x8000), the
+ * machine as BASIC line 20 leaves it. 1 = got there. */
+static int boot_to_menu(const char *dir, const char *rom)
+{
+    static uint8_t menu[0x1000];
+    char path[600];
+    long menu_len;
+    uint16_t s_turbo_load;
+
+    snprintf(path, sizeof path, "%s/zxmenu.bin", dir);
+    menu_len = read_file(path, menu, sizeof menu);
+    snprintf(path, sizeof path, "%s/boot.sym", dir);
+    s_turbo_load = sym(path, "turbo_load");
+    snprintf(path, sizeof path, "%s/zxboot.tap", dir);
+    return menu_len > 0 && boot_case("(fast start)", rom, path, &boot_timing, menu,
+                                     (size_t)menu_len, 1, 0, s_turbo_load);
+}
+
 static int run_boot(const char *dir, const char *rom)
 {
     static uint8_t menu[0x1000];
@@ -788,6 +963,8 @@ int main(int argc, char **argv)
     const char *dir = "build", *out = NULL, *rom = NULL;
     char rom_buf[512];
     int app_rounds = 0, link_mode = 0, boot_mode = 0;
+    const char *tape_path = NULL;
+    double tape_extra = 5;
     double app_stretch = 1.0;
     double speeds[16] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     int n_speeds = 8, tries = 6;
@@ -802,6 +979,12 @@ int main(int argc, char **argv)
             link_mode = 1;
         else if (!strcmp(argv[i], "--boot"))
             boot_mode = 1;
+        else if (!strcmp(argv[i], "--tape") && i + 1 < argc)
+            tape_path = argv[++i];
+        else if (!strcmp(argv[i], "--launch"))
+            launch_dir = dir, launch_at = 1;
+        else if (!strcmp(argv[i], "--extra") && i + 1 < argc)
+            tape_extra = atof(argv[++i]);
         else if (!strcmp(argv[i], "--stretch") && i + 1 < argc)
             app_stretch = atof(argv[++i]);
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc)
@@ -819,7 +1002,7 @@ int main(int argc, char **argv)
                     s++;
             }
         } else
-            die("usage: turbotest [--build DIR] [--write FILE] [--speeds 1,2,3] [--app ROUNDS] [--link] [--boot] [--rom 48.rom]");
+            die("usage: turbotest [--build DIR] [--write FILE] [--speeds 1,2,3] [--app ROUNDS] [--link] [--boot] [--tape FILE [--extra S] [--dump F.scr]] [--rom 48.rom]");
     }
     if (!rom) {
         const char *la = getenv("LOCALAPPDATA");
@@ -830,6 +1013,15 @@ int main(int argc, char **argv)
         return run_link(dir, rom) ? 0 : 1;
     if (boot_mode)
         return run_boot(dir, rom) ? 0 : 1;
+    if (tape_path) {
+        if (launch_at) {
+            char path[600];
+            launch_dir = dir;
+            snprintf(path, sizeof path, "%s/zxdb.sym", dir);
+            launch_at = sym(path, "start_load");
+        }
+        return run_tape(tape_path, rom, tape_extra) ? 0 : 1;
+    }
     if (app_rounds) {
         distort_t d = { app_stretch, 0, 6 };
         return run_app(dir, rom, app_rounds, &d) ? 0 : 1;

@@ -7,6 +7,8 @@
  * PLAY (hold 2-5 s):  the menu as a plain ROM-speed tape (zxmenu.tap), for a
  *                     Spectrum whose EAR input doesn't take the fast block.
  * PLAY (hold 5 s+):   forgets all saved Wi-Fi networks.
+ * While a tape from the tape service is stopped (a multi-load game), a short
+ * press goes on with it instead (LED: a cyan blink).
  * Requests from the Spectrum (flag 0x80, or 0x81 for a fast reply) are answered by link.c; any other
  * block it SAVEs is decoded and logged.
  *
@@ -139,6 +141,8 @@ void app_main(void)
             else if (held >= SLOW_TICKS)
                 link_post_tape(menu_tap_start, menu_tap_end - menu_tap_start,
                                "ZX MODEM menu, ROM speed");
+            else if (held >= 3 && svc_tape_paused())
+                link_post_resume();
             else if (held >= 3)
                 link_post_boot(boot_tap_start, boot_tap_end - boot_tap_start, menu_bin_start,
                                menu_bin_end - menu_bin_start, "ZX MODEM menu, fast start");
@@ -155,6 +159,8 @@ void app_main(void)
             led_set(0, 0, (tick / 25) % 2 ? 40 : 8);            /* blue, 2 Hz */
         else if (tapeio_rx_active())
             led_set(40, 30, 0);                                 /* yellow */
+        else if (svc_tape_paused())
+            led_set(0, (tick / 50) % 2 ? 30 : 0, (tick / 50) % 2 ? 30 : 0);   /* cyan, 1 Hz */
         else if (esp_timer_get_time() < s_result_until)
             s_result_ok ? led_set(0, 40, 0) : led_set(40, 0, 0);
         else

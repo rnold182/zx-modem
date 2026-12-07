@@ -15,10 +15,12 @@ extern const uint8_t vvv_start[] asm("_binary_vvv_bin_start");
 extern const uint8_t vvv_end[] asm("_binary_vvv_bin_end");
 extern const uint8_t linktest_start[] asm("_binary_linktest_bin_start");
 extern const uint8_t linktest_end[] asm("_binary_linktest_bin_end");
+extern const uint8_t zxdb_start[] asm("_binary_zxdb_bin_start");
+extern const uint8_t zxdb_end[] asm("_binary_zxdb_bin_end");
 
 static const app_t s_apps[] = {
     { 2, APP_KIND_APP,     "zx-vvv",            vvv_start, vvv_end, APP_ADDR },   /* apps/zx-vvv */
-    { 3, APP_KIND_APP,     "Tape Loader (LAN)", NULL, NULL, APP_ADDR },
+    { 3, APP_KIND_APP,     "ZXDB Loader",       zxdb_start, zxdb_end, APP_ADDR },     /* apps/zxdb */
     { 1, APP_KIND_APP,     "Wi-Fi Setup",       wifisetup_start, wifisetup_end, APP_ADDR },
     { 4, APP_KIND_APP,     "Link Speed Test",   linktest_start, linktest_end, APP_ADDR },   /* apps/linktest */
 };

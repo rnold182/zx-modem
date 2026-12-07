@@ -148,6 +148,16 @@ if(SJASMPLUS)
                 ${CMAKE_SOURCE_DIR}/apps/linktest/speeds.inc ${ZX_LIB_SRCS}
         COMMENT "Assembling apps/linktest -> linktest.bin"
         VERBATIM)
+    # The ZXDB Loader (app 3); turbotest --launch runs its start_load.
+    set(ZXDB_BIN ${CMAKE_BINARY_DIR}/zxdb.bin)
+    add_custom_command(
+        OUTPUT ${ZXDB_BIN}
+        COMMAND ${SJASMPLUS} --nologo --inc=${CMAKE_SOURCE_DIR}/sdk --lst=zxdb.lst --sym=zxdb.sym
+                ${CMAKE_SOURCE_DIR}/apps/zxdb/zxdb.asm
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+        DEPENDS ${CMAKE_SOURCE_DIR}/apps/zxdb/zxdb.asm ${ZX_LIB_SRCS}
+        COMMENT "Assembling apps/zxdb -> zxdb.bin"
+        VERBATIM)
     set(TURBO_HARNESS ${CMAKE_BINARY_DIR}/turbo_harness.bin)
     add_custom_command(
         OUTPUT ${TURBO_HARNESS}
@@ -158,7 +168,7 @@ if(SJASMPLUS)
         COMMENT "Assembling host/turbo/harness -> turbo_harness.bin"
         VERBATIM)
     add_custom_target(zx ALL DEPENDS ${MODEMTEST_TAP} ${ZXMENU_TAP} ${ZXBOOT_TAP} ${ZXBOOT_TZX} ${WIFISETUP_BIN} ${FETCHDEMO_TAP}
-                      ${VVV_BIN} ${URLTEST_BIN} ${ZX_MAP} ${TURBO_HARNESS} ${LINKTEST_BIN})
+                      ${VVV_BIN} ${URLTEST_BIN} ${ZX_MAP} ${TURBO_HARNESS} ${LINKTEST_BIN} ${ZXDB_BIN})
 else()
     message(STATUS "sjasmplus not found: skipping zx/ targets (install it and re-run cmake)")
 endif()

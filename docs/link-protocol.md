@@ -123,12 +123,13 @@ New numbers are added here, in the same change that implements them.
 | `0x02` | files: tape library, SAVE storage | *(reserved)* |
 | `0x03` | basic: plain web fetch | §6.2 |
 | `0x04` | at: Zimodem-style AT commands | §6.3 *(planned)* |
-| `0x05`-`0x3F` | more services, for apps | assigned here |
+| `0x05` | tape: fetch a tape image and play it | §6.5 |
+| `0x06`-`0x3F` | more services, for apps | assigned here |
 | `0x40`-`0x7F` | experimental / private | never assigned; may clash |
 | `0x80`-`0xFF` | reserved | |
 
 An app that needs its own modem-side code gets a service number from the
-`0x05`-`0x3F` range, and documents its commands in its own folder.
+`0x06`-`0x3F` range, and documents its commands in its own folder.
 
 ### 4.2 Response types (header byte 0)
 
@@ -142,7 +143,8 @@ An app that needs its own modem-side code gets a service number from the
 | 5 | wifi | system `J` |
 | 6 | app code: header bytes 4-5 = load address | system `O` |
 | 7 | info | system `V` |
-| 8-63 | reserved for this document | |
+| 8 | tape: a tape image is ready | tape `L` |
+| 9-63 | reserved for this document | |
 | 64-127 | defined by the service that sends them | |
 | 128-255 | reserved | |
 
@@ -155,7 +157,7 @@ system `O <id>`. Ids are permanent.
 |---|---|---|
 | 1 | Wi-Fi Setup | `apps/wifisetup/` |
 | 2 | zx-vvv (the 8TML browser) | `apps/zx-vvv/` |
-| 3 | Tape Loader (LAN) | *(planned)* |
+| 3 | ZXDB Loader (games from ZXDB; once planned as the Tape Loader (LAN)) | `apps/zxdb/` |
 | 4 | Link Speed Test | `apps/linktest/` |
 | 5-127 | more apps | assigned here |
 
@@ -379,6 +381,43 @@ For code 6 the header's `http_status` is the status the server answered
 with (firmware 0.8 on; 0 before): a client can tell "this server sent an
 HTML error page" (e.g. 404) from "this page is in a type I don't read"
 (200). For the other codes it is 0.
+
+### 6.5 Tape (0x05)
+
+Firmware 0.12. Fetches a tape image from the web and plays it into EAR like
+a tape deck, so a game loads with the ROM's `LOAD ""` (or its own loader)
+exactly as from a real tape. The modem doesn't care where the address
+comes from (the ZXDB Loader gets it from ZXDB).
+
+| Cmd | Arguments | Reply |
+|---|---|---|
+| `L` | `url  ` | fetch a `.tap` or `.tzx`, or a `.zip` holding one (the first `.tzx`/`.tap` in it), and check that every block can be played. `tape` (type 8): `[format:1 1 tap, 2 tzx][blocks:2][seconds:2][stops:1] name` (the file's name, up to 32 characters); or `error` |
+| `P` | none | play the tape fetched by `L` from the start. **No reply:** the tape itself starts ~1 s after the request; the client starts `LOAD ""` meanwhile (the ROM waits for it) |
+
+- **Size:** up to 512 KB downloaded (a zip, or the image itself) and 512 KB
+  unzipped, in the modem's 1 MB `tapes` flash partition (firmware 0.12:
+  the download in its first half, the tape in its second; each new download
+  overwrites the last). Without that partition (an older partition table)
+  up to 32 KB downloaded and what fits in RAM.
+- **TZX blocks played:** standard (0x10), turbo (0x11), pure tone (0x12),
+  pulses (0x13), pure data (0x14), direct recording (0x15), pause and stop
+  (0x20), groups (0x21/0x22), loops (0x24/0x25), stop if 48K (0x2A), signal
+  level (0x2B), and the information blocks (skipped). Refused at `L`: CSW
+  (0x18), generalized data (0x19), jumps and calls (0x23, 0x26, 0x27) and
+  the deprecated 0x16, 0x17 and 0x40. A `.tap` plays at ROM timing with 1 s
+  after each block.
+- **`stops`:** the tape stops there (a "stop the tape" block: a multi-load
+  game's next level). The modem's PLAY button goes on from the stop (its LED
+  blinks cyan meanwhile).
+- **`seconds`:** the playing time, without the waits at stops.
+
+| Code | Message | When |
+|---|---|---|
+| 1-7 | as the http service (§6.4) | the fetch failed |
+| 8 | `Not a tape`, `Not a zip file`, `No .tap or .tzx in the zip`, `Server says HTTP 404` ... | not a tape image (header `http_status`: the server's status) |
+| 9 | `Tape too big (N KB)`, `File too big`, `Out of memory` | more than the modem's memory holds |
+| 10 | `TZX block 19 not supported` | a block this player can't play |
+| 11 | `No tape loaded` | `P` before a good `L` |
 
 ## 7. Compatibility rules
 

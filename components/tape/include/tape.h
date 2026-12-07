@@ -60,9 +60,14 @@ size_t tape_make_block(uint8_t flag, const uint8_t *payload, size_t n,
  * loop) and the ESP32 RMT encoder (which asks for N symbols at a time).
  */
 
+/* How a pulse starts: with an edge (the usual), or at a set level (TZX
+ * direct recordings and pauses; an edge only if the level changes). */
+enum { TAPE_LVL_TOGGLE = 0, TAPE_LVL_LOW = 1, TAPE_LVL_HIGH = 2 };
+
 typedef struct {
     uint32_t tstates;   /* duration of this pulse */
     bool     pause;     /* true: the trailing silence (one edge, then hold) */
+    uint8_t  level;     /* TAPE_LVL_* */
 } tape_pulse_t;
 
 typedef struct {
@@ -112,6 +117,45 @@ tape_dec_event_t tape_dec_feed(tape_dec_t *d, uint32_t tstates);
 
 /* Signal end of input or a long gap: finishes any block in progress. */
 tape_dec_event_t tape_dec_end(tape_dec_t *d);
+
+/* ---- .tzx / .tap player (tzx.c) -----------------------------------------
+ * A whole tape image in memory as a pulse stream: a .tzx (by its signature)
+ * or a .tap (ROM timing, 1 s after each block). tzx_next gives one pulse at
+ * a time; TZX_STOP means the tape stops there (a "stop the tape" block: the
+ * next call goes on after it, when the user presses PLAY).
+ */
+
+enum { TZX_ERROR = -1, TZX_END = 0, TZX_PULSE = 1, TZX_STOP = 2 };
+
+typedef struct {
+    const uint8_t *d;
+    size_t n, pos;
+    bool tap;
+    uint8_t id, phase, half, used, bit, set_level, open, closing;
+    uint16_t pilot, sync1, sync2, zero, one, pause, tps, loop_count;
+    uint32_t count, block;
+    const uint8_t *data;
+    size_t len, bytepos, loop_pos;
+} tzx_t;
+
+typedef struct {
+    bool tzx;           /* a .tzx (else a .tap) */
+    uint32_t blocks;    /* blocks in the file */
+    uint32_t seconds;   /* playing time, without the waits at stops */
+    uint32_t stops;     /* "stop the tape" points (multi-load games) */
+    uint32_t bad_block; /* TZX_ERROR: the block (1 = first) ... */
+    uint8_t bad_id;     /* ... and its ID (0: the file is cut or malformed) */
+} tzx_info_t;
+
+void tzx_init(tzx_t *t, const uint8_t *data, size_t size);
+
+/* TZX_PULSE (*out set), TZX_STOP, TZX_END, or TZX_ERROR (a block this
+ * player can't play, or a malformed file). */
+int tzx_next(tzx_t *t, tape_pulse_t *out);
+
+/* Checks a whole image (every block playable) and measures it. Returns
+ * TZX_END if it can be played, else TZX_ERROR with info->bad_*. */
+int tzx_scan(const uint8_t *data, size_t size, tzx_info_t *info);
 
 /* ---- .tap container (in memory) -----------------------------------------
  * A .tap file is a sequence of [length:2 LE][block]. These work on memory

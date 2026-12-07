@@ -23,6 +23,11 @@ typedef struct {
     const uint8_t *post;    /* a POST body (NULL: GET) ... */
     size_t post_len;
     const char *post_type;  /* ... and its Content-Type */
+    /* A sink: the body goes to it piece by piece (buf is only the piece
+     * buffer), up to sink_cap bytes; more is cut (truncated). */
+    esp_err_t (*sink)(void *arg, size_t offset, const uint8_t *data, size_t len);
+    void *sink_arg;
+    size_t sink_cap;
 } fetch_opts_t;
 
 typedef struct {

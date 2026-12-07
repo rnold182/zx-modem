@@ -20,6 +20,7 @@ void tape_enc_init(tape_enc_t *e, const tape_timing_t *tm,
 bool tape_enc_next(tape_enc_t *e, tape_pulse_t *out)
 {
     out->pause = false;
+    out->level = TAPE_LVL_TOGGLE;
     switch (e->phase) {
     case PH_PILOT:
         out->tstates = e->tm->pilot;

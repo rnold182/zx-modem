@@ -7,7 +7,7 @@
 #include "esp_err.h"
 
 #define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 11
+#define FW_VERSION_MINOR 12
 #define PROTO_VERSION    1
 
 /* The tape task: the only user of the transmitter. It answers requests and
@@ -25,12 +25,15 @@ void link_post_tape(const uint8_t *tap, size_t len, const char *name);
 void link_post_boot(const uint8_t *tap, size_t len, const uint8_t *code, size_t code_len,
                     const char *name);
 
+/* Go on playing the tape service's tape after a "stop the tape" point. */
+void link_post_resume(void);
+
 /* True while the transmitter is busy. */
 bool link_sending(void);
 
 /* For the services, on the link task only (docs/link-protocol.md 4.2, 5.2). */
 enum { RESP_BODY = 0, RESP_ERROR = 1, RESP_URLINFO = 3, RESP_NETLIST = 4, RESP_WIFI = 5,
-       RESP_OVERLAY = 6, RESP_INFO = 7 };
+       RESP_OVERLAY = 6, RESP_INFO = 7, RESP_TAPE = 8 };
 enum { LINK_TRUNCATED = 0x02 };     /* header flag: the modem cut the data */
 
 /* One response, in chunks of up to 1024 bytes. field45 = header bytes 4-5
@@ -47,5 +50,11 @@ void link_send_error_http(uint8_t code, const char *msg, uint16_t http);
 
 /* The http service (svc_http.c). */
 void svc_http(uint8_t cmd, const uint8_t *args, size_t nargs);
+
+/* The tape service (svc_tape.c); paused = stopped at a "stop the tape"
+ * point, resume (link task only) goes on. */
+void svc_tape(uint8_t cmd, const uint8_t *args, size_t nargs);
+bool svc_tape_paused(void);
+void svc_tape_resume(void);
 
 #endif

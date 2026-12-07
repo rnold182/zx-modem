@@ -175,8 +175,28 @@ esp_err_t fetch_get(const char *url, const fetch_opts_t *opts, uint8_t *buf, siz
             return fail(res, FETCH_ERR_REFUSED, msg, msg_size, res->ctype);
         }
 
+        /* A sink takes the body piece by piece (the tape service: into flash). */
+        while (opts && opts->sink) {
+            int n = esp_http_client_read(c, (char *)buf, cap);
+            if (n < 0) {
+                ESP_LOGW(TAG, "body read failed (%d) after %u bytes", n, (unsigned)res->len);
+                esp_http_client_cleanup(c);
+                return fail(res, FETCH_ERR_TIMEOUT, msg, msg_size, "Timed out");
+            }
+            if (n == 0)
+                break;
+            if (res->len + n > opts->sink_cap) {
+                res->truncated = true;
+                break;
+            }
+            if (opts->sink(opts->sink_arg, res->len, buf, n) != ESP_OK) {
+                esp_http_client_cleanup(c);
+                return fail(res, FETCH_ERR_CONNECT, msg, msg_size, "Can't store it");
+            }
+            res->len += n;
+        }
         /* Read the body (also for 4xx/5xx: the caller decides what to do). */
-        while (res->len < cap) {
+        while (!(opts && opts->sink) && res->len < cap) {
             int n = esp_http_client_read(c, (char *)buf + res->len, cap - res->len);
             if (n < 0) {                    /* stalled or broken off: what came is cut */
                 ESP_LOGW(TAG, "body read failed (%d) after %u bytes", n, (unsigned)res->len);
@@ -191,7 +211,7 @@ esp_err_t fetch_get(const char *url, const fetch_opts_t *opts, uint8_t *buf, siz
                 break;
             res->len += n;
         }
-        if (res->len == cap) {              /* full: is there more? */
+        if (!(opts && opts->sink) && res->len == cap) {   /* full: is there more? */
             char probe;
             res->truncated = esp_http_client_read(c, &probe, 1) > 0;
         }

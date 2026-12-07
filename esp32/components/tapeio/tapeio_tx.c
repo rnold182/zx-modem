@@ -7,28 +7,37 @@
 #define TX_RES_HZ   10000000u   /* 0.1 us ticks: 7 T-states = 20 ticks */
 #define MAX_TICKS   32767u      /* one RMT half-symbol (15 bits) */
 
-/* Encoder state: the current pulse is cut into RMT half-symbols of at most
- * MAX_TICKS (only the 1 s pause needs cutting). */
+/* Encoder state: pulses come from a source (one block's encoder, or a
+ * whole tape's player); each is cut into RMT half-symbols of at most
+ * MAX_TICKS (pauses need cutting). */
 typedef struct {
-    tape_enc_t enc;
+    tapeio_pulse_fn next;
+    void    *arg;
     uint32_t rest;      /* ticks left of the current pulse */
     uint8_t  level;     /* output level of the current pulse */
-    bool     last;      /* the current pulse is the final pause */
 } tx_state_t;
 
 static rmt_channel_handle_t s_chan;
 static rmt_encoder_handle_t s_encoder;
 static tx_state_t s_tx;
+static tape_enc_t s_enc;
+
+static bool enc_next(void *arg, tape_pulse_t *p)
+{
+    return tape_enc_next(arg, p);
+}
 
 static bool next_segment(tx_state_t *st, uint32_t *level, uint32_t *ticks)
 {
-    if (st->rest == 0) {
+    while (st->rest == 0) {                 /* (a 0-length pulse: none) */
         tape_pulse_t p;
-        if (st->last || !tape_enc_next(&st->enc, &p))
+        if (!st->next(st->arg, &p))
             return false;
-        st->level ^= 1;                     /* every pulse starts with an edge */
+        if (p.level == TAPE_LVL_TOGGLE)
+            st->level ^= 1;                 /* the usual: an edge */
+        else
+            st->level = p.level == TAPE_LVL_HIGH;
         st->rest = (uint32_t)(((uint64_t)p.tstates * 20 + 3) / 7);
-        st->last = p.pause;
     }
     *ticks = st->rest > MAX_TICKS ? MAX_TICKS : st->rest;
     st->rest -= *ticks;
@@ -58,10 +67,6 @@ static size_t encode_cb(const void *data, size_t data_size, size_t symbols_writt
         symbols[n++] = (rmt_symbol_word_t){
             .level0 = l0, .duration0 = d0, .level1 = l1, .duration1 = d1,
         };
-        if (st->last && st->rest == 0) {
-            *done = true;
-            return n;
-        }
     }
     return n;
 }
@@ -90,13 +95,19 @@ esp_err_t tapeio_tx_init(int gpio)
 
 esp_err_t tapeio_tx_block(const uint8_t *blk, size_t len, const tape_timing_t *tm)
 {
+    tape_enc_init(&s_enc, tm, blk, len);
+    return tapeio_tx_stream(enc_next, &s_enc);
+}
+
+esp_err_t tapeio_tx_stream(tapeio_pulse_fn next, void *arg)
+{
     rmt_transmit_config_t tc = { .loop_count = 0, .flags.eot_level = 0 };
     esp_err_t err;
 
-    tape_enc_init(&s_tx.enc, tm, blk, len);
+    s_tx.next = next;
+    s_tx.arg = arg;
     s_tx.rest = 0;
     s_tx.level = 0;
-    s_tx.last = false;
     /* The simple encoder reads our state through its arg, not the payload. */
     err = rmt_transmit(s_chan, s_encoder, &s_tx, sizeof s_tx, &tc);
     if (err == ESP_OK)

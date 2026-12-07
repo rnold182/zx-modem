@@ -158,6 +158,7 @@ in: you choose one from the Spectrum (Wi-Fi Setup in the menu).
 |---|---|
 | `zx-modem-<version>-esp32s3.bin` | the whole flash: for a first install. **Erases saved Wi-Fi networks.** |
 | `zx-modem-<version>-esp32s3-app.bin` | the firmware alone: for updating, keeps saved networks |
+| `zx-modem-<version>-esp32s3-partitions.bin` | the partition table: needed once, when updating from 0.11 or older (0.12 added a 1 MB tape store); keeps saved networks |
 | `SHA256SUMS.txt` | checksums |
 
 Connect the board with USB. If the computer doesn't find it, hold **BOOT**
@@ -170,7 +171,9 @@ let go.
    set the baud rate to 460800 and click **Connect**, then pick the board's
    port.
 2. First install: choose `zx-modem-<version>-esp32s3.bin` at flash address
-   **0x0**. Update: `zx-modem-<version>-esp32s3-app.bin` at **0x10000**.
+   **0x0**. Update: `zx-modem-<version>-esp32s3-app.bin` at **0x10000**;
+   from 0.11 or older add a second file,
+   `zx-modem-<version>-esp32s3-partitions.bin` at **0x8000**.
 3. Click **Program**, wait for it to finish, then press **RESET** on the
    board (or unplug it and plug it back in).
 
@@ -183,7 +186,10 @@ esptool.py --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 zx-modem-0.11-esp32s
 esptool.py --chip esp32s3 -p COM5 -b 460800 write_flash 0x10000 zx-modem-0.11-esp32s3-app.bin
 ```
 
-The first line is a first install, the second an update (esptool 5 also
+The first line is a first install, the second an update. Updating from
+0.11 or older also needs the new partition table, in the same command:
+`write_flash 0x8000 zx-modem-<version>-esp32s3-partitions.bin 0x10000
+zx-modem-<version>-esp32s3-app.bin` (esptool 5 also
 takes `esptool` and `write-flash`). Then on the Spectrum: `LOAD ""` and PLAY
 on the modem ([Using it](#using-it)). The menu's status screen shows the
 firmware version. A classic ESP32 dev board needs a build of its own (below).

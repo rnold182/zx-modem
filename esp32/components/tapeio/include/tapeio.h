@@ -22,6 +22,11 @@ esp_err_t tapeio_tx_init(int gpio);
  * Blocks until the signal is out. */
 esp_err_t tapeio_tx_block(const uint8_t *blk, size_t len, const tape_timing_t *tm);
 
+/* Play pulses from a source until it returns false (a whole tape, through
+ * the TZX player). Blocks until the signal is out. */
+typedef bool (*tapeio_pulse_fn)(void *arg, tape_pulse_t *out);
+esp_err_t tapeio_tx_stream(tapeio_pulse_fn next, void *arg);
+
 /* Called from the RX task for every finished block. blk is only valid
  * during the call. */
 typedef void (*tapeio_rx_cb_t)(tape_dec_event_t ev, const uint8_t *blk, size_t len);

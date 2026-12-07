@@ -1,8 +1,8 @@
-idf_component_register(SRCS "main.c" "led.c" "link.c" "netmgr.c" "fetch.c" "apps.c" "svc_http.c"
+idf_component_register(SRCS "main.c" "led.c" "link.c" "netmgr.c" "fetch.c" "apps.c" "svc_http.c" "svc_tape.c"
                        INCLUDE_DIRS "."
                        REQUIRES tape tapeio translit esp_driver_gpio esp_driver_rmt esp_timer
                                 esp_wifi esp_netif esp_event nvs_flash lwip
-                                esp_http_client mbedtls)
+                                esp_http_client mbedtls esp_partition)
 
 # The Spectrum side, assembled here and embedded in the firmware:
 #  - the ZX MODEM menu (zx/menu) as a tape image, _binary_zxmenu_tap_* (PLAY held
@@ -27,6 +27,7 @@ set(VVV_BIN ${ZX_OUT}/vvv.bin)
 set(VVV_DIR ${REPO_DIR}/apps/zx-vvv/zx)
 set(LINKTEST_BIN ${ZX_OUT}/linktest.bin)
 set(LINKTEST_DIR ${REPO_DIR}/apps/linktest)
+set(ZXDB_BIN ${ZX_OUT}/zxdb.bin)
 file(GLOB ZX_LIB_SRCS ${ZX_DIR}/lib/*.asm ${SDK_DIR}/*.inc)
 file(GLOB VVV_SRCS ${VVV_DIR}/*.asm)
 add_custom_command(
@@ -67,10 +68,18 @@ add_custom_command(
     DEPENDS ${LINKTEST_DIR}/linktest.asm ${LINKTEST_DIR}/speeds.inc ${ZX_LIB_SRCS}
     COMMENT "Assembling apps/linktest -> linktest.bin"
     VERBATIM)
-add_custom_target(zxprograms DEPENDS ${MENU_TAP} ${MENU_BIN} ${BOOT_TAP} ${WIFI_BIN} ${VVV_BIN} ${LINKTEST_BIN})
+add_custom_command(
+    OUTPUT ${ZXDB_BIN}
+    COMMAND ${SJASMPLUS} --nologo --inc=${SDK_DIR} ${REPO_DIR}/apps/zxdb/zxdb.asm
+    WORKING_DIRECTORY ${ZX_OUT}
+    DEPENDS ${REPO_DIR}/apps/zxdb/zxdb.asm ${ZX_LIB_SRCS}
+    COMMENT "Assembling apps/zxdb -> zxdb.bin"
+    VERBATIM)
+add_custom_target(zxprograms DEPENDS ${MENU_TAP} ${MENU_BIN} ${BOOT_TAP} ${WIFI_BIN} ${VVV_BIN} ${LINKTEST_BIN} ${ZXDB_BIN})
 target_add_binary_data(${COMPONENT_LIB} ${MENU_TAP} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${MENU_BIN} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${BOOT_TAP} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${WIFI_BIN} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${VVV_BIN} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${LINKTEST_BIN} BINARY DEPENDS zxprograms)
+target_add_binary_data(${COMPONENT_LIB} ${ZXDB_BIN} BINARY DEPENDS zxprograms)

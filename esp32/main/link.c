@@ -23,7 +23,7 @@
 #define CHUNK_MAX    0xFFFF        /* a reply is one chunk (the header's 16-bit length) */
 #define ECHO_GUARD_MS 300           /* receiver stays off a little after TX */
 
-enum { SVC_SYSTEM = 0x00, SVC_HTTP = 0x01, SVC_BASIC = 0x03 };
+enum { SVC_SYSTEM = 0x00, SVC_HTTP = 0x01, SVC_BASIC = 0x03, SVC_TAPE = 0x05 };
 enum { HDR_FLAG = 0x90, DATA_FLAG = 0x91, FINAL = 0x01 };
 
 typedef struct {
@@ -423,6 +423,8 @@ static void handle_request(const uint8_t *blk, size_t len)
         reply_basic_fetch(args, nargs);
     else if (svc == SVC_HTTP)
         svc_http(cmd, args, nargs);
+    else if (svc == SVC_TAPE)
+        svc_tape(cmd, args, nargs);
     else if (svc != SVC_SYSTEM)
         link_send_error("Unknown request");
     else if (cmd == 'V')
@@ -493,7 +495,9 @@ static void link_task(void *arg)
         xQueueReceive(s_jobs, &job, portMAX_DELAY);
         s_sending = true;
         tapeio_rx_enable(false);
-        if (job.is_tape)
+        if (job.is_tape && !job.tape.data)
+            svc_tape_resume();              /* PLAY at a tape's stop */
+        else if (job.is_tape)
             play_tape(&job);
         else
             handle_request(job.req, job.len);
@@ -548,6 +552,11 @@ void link_post_boot(const uint8_t *tap, size_t len, const uint8_t *code, size_t 
     job.tape.fast_len = (uint16_t)code_len;
     if (s_sending || xQueueSend(s_jobs, &job, 0) != pdTRUE)
         ESP_LOGW(TAG, "busy, PLAY ignored");
+}
+
+void link_post_resume(void)
+{
+    link_post_boot(NULL, 0, NULL, 0, "the tape, going on");
 }
 
 bool link_sending(void)
