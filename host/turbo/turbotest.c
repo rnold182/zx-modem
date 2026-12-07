@@ -93,6 +93,7 @@ static unsigned contention(void)
 }
 
 static int with_int, space_down;
+static uint8_t key_rows[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };  /* 0 = down */
 static const char *dump_path;
 
 static void tick(void)
@@ -128,10 +129,14 @@ static void tick(void)
         } else {
             if (!in_io && !(Z80_GET_ADDR(pins) & 1))
                 wait_left = contention();
-            if (pins & Z80_RD) {            /* EAR on bit 6; SPACE: row 7F, bit 0 */
+            if (pins & Z80_RD) {            /* EAR on bit 6; the keys; SPACE: row 7F, bit 0 */
+                uint16_t a = Z80_GET_ADDR(pins);
                 uint8_t v = 0xBF | (ear_now() << 6);
-                if (space_down && !(Z80_GET_ADDR(pins) & 0x8000))
+                if (space_down && !(a & 0x8000))
                     v &= 0xFE;
+                for (int r = 0; r < 8; r++)
+                    if (!(a & (0x100 << r)))
+                        v &= key_rows[r] | 0xE0;
                 Z80_SET_DATA(pins, v);
             }
         }
@@ -649,6 +654,126 @@ static int run_link(const char *dir, const char *rom)
     return ok;
 }
 
+/* ---- The fast start (M9c): from LOAD "" to the menu -------------------- */
+
+/* The modem's PLAY timings (esp32/main/link.c): the fast start's loader. */
+static const tape_timing_t boot_timing = { 2168, 667, 735, 855, 1710, 3223, 3223, 500 };
+
+/* Key presses as the ROM's keyboard scan sees them: each set held 10
+ * frames, then 10 frames up (so the same key twice is two presses). A set
+ * is up to two keys, row * 8 + bit; -1 = none. */
+static void type_keys(const int (*keys)[2], int n)
+{
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < 2; j++)
+            if (keys[i][j] >= 0)
+                key_rows[keys[i][j] / 8] &= (uint8_t)~(1 << (keys[i][j] % 8));
+        for (uint64_t end = T + 10 * FRAME_T; T < end;)
+            step();
+        memset(key_rows, 0xFF, sizeof key_rows);
+        for (uint64_t end = T + 10 * FRAME_T; T < end;)
+            step();
+    }
+}
+
+/* Boots the ROM, types LOAD "" and plays a tape from 0.5 s later: the
+ * blocks of a .tap at `tm`, then (fast != NULL) the menu as a fast block,
+ * damaged first if `damage` (then sent again, as PLAY would be pressed
+ * again). Runs until the menu starts (PC 0x8000) and checks the menu's
+ * bytes there. */
+static int boot_case(const char *name, const char *rom, const char *tap_path,
+                     const tape_timing_t *tm, const uint8_t *menu, size_t menu_len,
+                     int fast, int damage, uint16_t s_turbo_load)
+{
+    static uint8_t tap[65536], blk[8200];
+    static const int load_keys[][2] = {
+        { 6 * 8 + 3, -1 },                  /* J: LOAD (K mode) */
+        { 7 * 8 + 1, 5 * 8 + 0 },           /* SYMBOL SHIFT + P: " */
+        { 7 * 8 + 1, 5 * 8 + 0 },
+        { 6 * 8 + 0, -1 },                  /* ENTER */
+    };
+    long n = read_file(tap_path, tap, sizeof tap), off = 0;
+    distort_t d = { 1.0, 0, 6 };
+    uint64_t t, limit;
+    uint16_t pc = 0;
+    int loads = 0, prints = 0, good;
+
+    if (n < 0)
+        die("no %s", tap_path);
+    memset(mem, 0, sizeof mem);
+    if (read_file(rom, mem, 16384) != 16384)
+        die("no 48K ROM at %s (--rom)", rom);
+    with_int = 1;
+    frame_phase = 0;
+    T = 0;
+    edges = edge_buf;
+    n_edges = edge_i = 0;
+    level = 0;
+    pins = z80_init(&cpu);
+    while (T < 200ull * FRAME_T)            /* the ROM's start: RAM test, (c) */
+        step();
+    type_keys(load_keys, 4);
+    t = T + 1750000;
+    while (off + 2 <= n) {                  /* the .tap, as the modem plays it */
+        long len = tap[off] | (tap[off + 1] << 8);
+        t = append_block(t, tm, tap + off + 2, (size_t)len, &d);
+        off += 2 + len;
+    }
+    if (fast) {
+        size_t len = tape_make_block(0xFF, menu, menu_len, blk, sizeof blk);
+        if (damage) {
+            blk[len / 2] ^= 0x04;
+            t = append_block(t, &fast_reply, blk, len, &d);
+            blk[len / 2] ^= 0x04;
+            t += 3500000;                   /* PLAY again a second later */
+        }
+        append_block(t, &fast_reply, blk, len, &d);
+    }
+    limit = t + 3500000ull * 30;
+    while (pc != 0x8000 && T < limit) {
+        pc = step();
+        if (fast && pc == s_turbo_load)
+            loads++;
+        if (loads && pc == 0x1601)          /* CHAN-OPEN: "Press PLAY again" */
+            prints++;
+    }
+    good = pc == 0x8000 && !memcmp(mem + 0x8000, menu, menu_len);
+    if (fast)
+        good = good && loads == (damage ? 2 : 1) && prints == (damage ? 1 : 0);
+    printf("  %-30s %s  menu at %.1f s", name, good ? "ok  " : "FAIL", (double)T / 3500000);
+    if (fast)
+        printf(", %d fast load(s), %d message(s)", loads, prints);
+    printf("\n");
+    with_int = 0;
+    return good;
+}
+
+static int run_boot(const char *dir, const char *rom)
+{
+    static uint8_t menu[0x1000];
+    char path[600], boot_tap[600], menu_tap[600];
+    long menu_len;
+    uint16_t s_turbo_load;
+    int ok = 1;
+
+    snprintf(path, sizeof path, "%s/zxmenu.bin", dir);
+    menu_len = read_file(path, menu, sizeof menu);
+    if (menu_len <= 0 || menu_len == (long)sizeof menu)
+        die("no %s (or too long)", path);
+    snprintf(path, sizeof path, "%s/boot.sym", dir);
+    s_turbo_load = sym(path, "turbo_load");
+    snprintf(boot_tap, sizeof boot_tap, "%s/zxboot.tap", dir);
+    snprintf(menu_tap, sizeof menu_tap, "%s/zxmenu.tap", dir);
+    printf("LOAD \"\" and PLAY, to the menu:\n");
+    ok &= boot_case("fast start", rom, boot_tap, &boot_timing, menu, (size_t)menu_len, 1, 0,
+                    s_turbo_load);
+    ok &= boot_case("fast start, damaged -> again", rom, boot_tap, &boot_timing, menu,
+                    (size_t)menu_len, 1, 1, s_turbo_load);
+    ok &= boot_case("ROM speed (PLAY held 2-5 s)", rom, menu_tap, &tape_timing_rom, menu,
+                    (size_t)menu_len, 0, 0, s_turbo_load);
+    return ok;
+}
+
 static void histo(const char *what, const int *h)
 {
     printf("      %-6s", what);
@@ -662,7 +787,7 @@ int main(int argc, char **argv)
 {
     const char *dir = "build", *out = NULL, *rom = NULL;
     char rom_buf[512];
-    int app_rounds = 0, link_mode = 0;
+    int app_rounds = 0, link_mode = 0, boot_mode = 0;
     double app_stretch = 1.0;
     double speeds[16] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     int n_speeds = 8, tries = 6;
@@ -675,6 +800,8 @@ int main(int argc, char **argv)
             app_rounds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--link"))
             link_mode = 1;
+        else if (!strcmp(argv[i], "--boot"))
+            boot_mode = 1;
         else if (!strcmp(argv[i], "--stretch") && i + 1 < argc)
             app_stretch = atof(argv[++i]);
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc)
@@ -692,7 +819,7 @@ int main(int argc, char **argv)
                     s++;
             }
         } else
-            die("usage: turbotest [--build DIR] [--write FILE] [--speeds 1,2,3] [--app ROUNDS [--rom 48.rom]]");
+            die("usage: turbotest [--build DIR] [--write FILE] [--speeds 1,2,3] [--app ROUNDS] [--link] [--boot] [--rom 48.rom]");
     }
     if (!rom) {
         const char *la = getenv("LOCALAPPDATA");
@@ -701,6 +828,8 @@ int main(int argc, char **argv)
     }
     if (link_mode)
         return run_link(dir, rom) ? 0 : 1;
+    if (boot_mode)
+        return run_boot(dir, rom) ? 0 : 1;
     if (app_rounds) {
         distort_t d = { app_stretch, 0, 6 };
         return run_app(dir, rom, app_rounds, &d) ? 0 : 1;

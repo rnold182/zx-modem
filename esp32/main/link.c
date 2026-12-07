@@ -34,6 +34,8 @@ typedef struct {
         struct {
             const uint8_t *data;
             const char *name;
+            const uint8_t *fast;        /* the fast start: a code block after it */
+            uint16_t fast_len;
         } tape;
     };
 } job_t;
@@ -443,17 +445,41 @@ static void handle_request(const uint8_t *blk, size_t len)
         link_send_error("Unknown request");
 }
 
-static void play_tape(const uint8_t *tap, size_t n, const char *name)
+/* The fast start (M9c): its BASIC loader goes at ROM speed with a shorter
+ * header pilot (2 s, like a data block's: the ROM is already waiting after
+ * LOAD "") and half-second pauses, enough for each part to start. */
+static const tape_timing_t s_boot_timing = {
+    .pilot = 2168, .sync1 = 667, .sync2 = 735, .zero = 855, .one = 1710,
+    .pilot_header = 3223, .pilot_data = 3223, .pause_ms = 500,
+};
+
+/* A .tap image at ROM speed; for the fast start, then its code as one block
+ * with flag 0xFF at the fast replies' timing (zx/boot/boot.asm loads it). */
+static void play_tape(const job_t *job)
 {
     tapfile_reader_t r;
     const uint8_t *blk;
     size_t len;
 
-    ESP_LOGI(TAG, "PLAY: %s", name);
-    tapfile_reader_init(&r, tap, n);
+    ESP_LOGI(TAG, "PLAY: %s", job->tape.name);
+    tapfile_reader_init(&r, job->tape.data, job->len);
     while (tapfile_next(&r, &blk, &len) == 1) {
         ESP_LOGI(TAG, "TX block: flag %02X, %u bytes", blk[0], (unsigned)len);
-        ESP_ERROR_CHECK(tapeio_tx_block(blk, len, &tape_timing_rom));
+        ESP_ERROR_CHECK(tapeio_tx_block(blk, len,
+                                        job->tape.fast ? &s_boot_timing : &tape_timing_rom));
+    }
+    if (job->tape.fast) {
+        uint8_t *b = malloc(job->tape.fast_len + 2u);
+
+        if (!b) {
+            ESP_LOGE(TAG, "no memory for the fast block");
+            return;
+        }
+        len = tape_make_block(0xFF, job->tape.fast, job->tape.fast_len, b,
+                              job->tape.fast_len + 2u);
+        ESP_LOGI(TAG, "TX block: flag FF, %u bytes, fast", (unsigned)len);
+        ESP_ERROR_CHECK(tapeio_tx_block(b, len, &s_fast_timing));
+        free(b);
     }
     ESP_LOGI(TAG, "PLAY: done");
 }
@@ -468,7 +494,7 @@ static void link_task(void *arg)
         s_sending = true;
         tapeio_rx_enable(false);
         if (job.is_tape)
-            play_tape(job.tape.data, job.len, job.tape.name);
+            play_tape(&job);
         else
             handle_request(job.req, job.len);
         vTaskDelay(pdMS_TO_TICKS(ECHO_GUARD_MS));
@@ -503,6 +529,12 @@ void link_post_request(const uint8_t *blk, size_t len)
 
 void link_post_tape(const uint8_t *tap, size_t len, const char *name)
 {
+    link_post_boot(tap, len, NULL, 0, name);
+}
+
+void link_post_boot(const uint8_t *tap, size_t len, const uint8_t *code, size_t code_len,
+                    const char *name)
+{
     /* static: a job holds a 4 KB request buffer (firmware 0.9), more than the
      * main task's stack; only the main task (the PLAY button) calls this, and
      * the queue copies the job. */
@@ -512,6 +544,8 @@ void link_post_tape(const uint8_t *tap, size_t len, const char *name)
     job.len = (uint16_t)len;
     job.tape.data = tap;
     job.tape.name = name;
+    job.tape.fast = code;
+    job.tape.fast_len = (uint16_t)code_len;
     if (s_sending || xQueueSend(s_jobs, &job, 0) != pdTRUE)
         ESP_LOGW(TAG, "busy, PLAY ignored");
 }

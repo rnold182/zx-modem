@@ -1,11 +1,13 @@
-idf_component_register(SRCS "main.c" "led.c" "testtape.c" "link.c" "netmgr.c" "fetch.c" "apps.c" "svc_http.c"
+idf_component_register(SRCS "main.c" "led.c" "link.c" "netmgr.c" "fetch.c" "apps.c" "svc_http.c"
                        INCLUDE_DIRS "."
                        REQUIRES tape tapeio translit esp_driver_gpio esp_driver_rmt esp_timer
                                 esp_wifi esp_netif esp_event nvs_flash lwip
                                 esp_http_client mbedtls)
 
 # The Spectrum side, assembled here and embedded in the firmware:
-#  - the ZX MODEM menu (zx/menu) as a tape image, _binary_zxmenu_tap_*; PLAY sends it
+#  - the ZX MODEM menu (zx/menu) as a tape image, _binary_zxmenu_tap_* (PLAY held
+#    2-5 s), and its code alone, _binary_zxmenu_bin_*
+#  - the fast start (zx/boot), _binary_zxboot_tap_*: PLAY sends it, then zxmenu.bin fast
 #  - the apps (apps/*), _binary_<name>_bin_*; system O <id> sends one (apps.c)
 # Apps build against sdk/ only (the API contract), never against the menu.
 set(REPO_DIR ${CMAKE_CURRENT_LIST_DIR}/../..)
@@ -18,6 +20,8 @@ if(NOT SJASMPLUS)
 endif()
 set(ZX_OUT ${CMAKE_CURRENT_BINARY_DIR})
 set(MENU_TAP ${ZX_OUT}/zxmenu.tap)
+set(MENU_BIN ${ZX_OUT}/zxmenu.bin)
+set(BOOT_TAP ${ZX_OUT}/zxboot.tap)
 set(WIFI_BIN ${ZX_OUT}/wifisetup.bin)
 set(VVV_BIN ${ZX_OUT}/vvv.bin)
 set(VVV_DIR ${REPO_DIR}/apps/zx-vvv/zx)
@@ -26,11 +30,18 @@ set(LINKTEST_DIR ${REPO_DIR}/apps/linktest)
 file(GLOB ZX_LIB_SRCS ${ZX_DIR}/lib/*.asm ${SDK_DIR}/*.inc)
 file(GLOB VVV_SRCS ${VVV_DIR}/*.asm)
 add_custom_command(
-    OUTPUT ${MENU_TAP}
+    OUTPUT ${MENU_TAP} ${MENU_BIN}
     COMMAND ${SJASMPLUS} --nologo --inc=${ZX_DIR}/lib --inc=${SDK_DIR} ${ZX_DIR}/menu/main.asm
     WORKING_DIRECTORY ${ZX_OUT}
     DEPENDS ${ZX_DIR}/menu/main.asm ${ZX_LIB_SRCS}
     COMMENT "Assembling zx/menu -> zxmenu.tap"
+    VERBATIM)
+add_custom_command(
+    OUTPUT ${BOOT_TAP}
+    COMMAND ${SJASMPLUS} --nologo --inc=${ZX_DIR}/lib ${ZX_DIR}/boot/boot.asm
+    WORKING_DIRECTORY ${ZX_OUT}
+    DEPENDS ${ZX_DIR}/boot/boot.asm ${MENU_BIN} ${ZX_LIB_SRCS}
+    COMMENT "Assembling zx/boot -> zxboot.tap"
     VERBATIM)
 add_custom_command(
     OUTPUT ${WIFI_BIN}
@@ -56,8 +67,10 @@ add_custom_command(
     DEPENDS ${LINKTEST_DIR}/linktest.asm ${LINKTEST_DIR}/speeds.inc ${ZX_LIB_SRCS}
     COMMENT "Assembling apps/linktest -> linktest.bin"
     VERBATIM)
-add_custom_target(zxprograms DEPENDS ${MENU_TAP} ${WIFI_BIN} ${VVV_BIN} ${LINKTEST_BIN})
+add_custom_target(zxprograms DEPENDS ${MENU_TAP} ${MENU_BIN} ${BOOT_TAP} ${WIFI_BIN} ${VVV_BIN} ${LINKTEST_BIN})
 target_add_binary_data(${COMPONENT_LIB} ${MENU_TAP} BINARY DEPENDS zxprograms)
+target_add_binary_data(${COMPONENT_LIB} ${MENU_BIN} BINARY DEPENDS zxprograms)
+target_add_binary_data(${COMPONENT_LIB} ${BOOT_TAP} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${WIFI_BIN} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${VVV_BIN} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${LINKTEST_BIN} BINARY DEPENDS zxprograms)

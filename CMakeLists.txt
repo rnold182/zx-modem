@@ -42,10 +42,12 @@ if(SJASMPLUS)
     # copies; these are for trying them in an emulator, e.g. with
     # host/tools/fake_reply.py). Apps build against sdk/ only.
     set(ZXMENU_TAP ${CMAKE_BINARY_DIR}/zxmenu.tap)
+    set(ZXMENU_BIN ${CMAKE_BINARY_DIR}/zxmenu.bin)
+    set(ZXBOOT_TAP ${CMAKE_BINARY_DIR}/zxboot.tap)
     set(WIFISETUP_BIN ${CMAKE_BINARY_DIR}/wifisetup.bin)
     file(GLOB ZX_LIB_SRCS ${CMAKE_SOURCE_DIR}/zx/lib/*.asm ${CMAKE_SOURCE_DIR}/sdk/*.inc)
     add_custom_command(
-        OUTPUT ${ZXMENU_TAP}
+        OUTPUT ${ZXMENU_TAP} ${ZXMENU_BIN}
         COMMAND ${SJASMPLUS} --nologo --inc=${CMAKE_SOURCE_DIR}/zx/lib
                 --inc=${CMAKE_SOURCE_DIR}/sdk --lst=menu.lst --sym=menu.sym
                 ${CMAKE_SOURCE_DIR}/zx/menu/main.asm
@@ -53,6 +55,29 @@ if(SJASMPLUS)
         DEPENDS ${CMAKE_SOURCE_DIR}/zx/menu/main.asm ${ZX_LIB_SRCS}
         COMMENT "Assembling zx/menu -> zxmenu.tap"
         VERBATIM)
+    # The fast start (M9c): a BASIC loader with its own turbo loader; the
+    # modem sends zxmenu.bin after it. mktzx.py makes a .tzx of the pair.
+    set(ZXBOOT_TZX ${CMAKE_BINARY_DIR}/zxboot-fast.tzx)
+    add_custom_command(
+        OUTPUT ${ZXBOOT_TAP}
+        COMMAND ${SJASMPLUS} --nologo --inc=${CMAKE_SOURCE_DIR}/zx/lib
+                --lst=boot.lst --sym=boot.sym ${CMAKE_SOURCE_DIR}/zx/boot/boot.asm
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+        DEPENDS ${CMAKE_SOURCE_DIR}/zx/boot/boot.asm ${ZXMENU_BIN} ${ZX_LIB_SRCS}
+        COMMENT "Assembling zx/boot -> zxboot.tap"
+        VERBATIM)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        add_custom_command(
+            OUTPUT ${ZXBOOT_TZX}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/host/tools/mktzx.py
+                    ${ZXBOOT_TAP} ${ZXMENU_BIN} ${ZXBOOT_TZX}
+            DEPENDS ${ZXBOOT_TAP} ${ZXMENU_BIN} ${CMAKE_SOURCE_DIR}/host/tools/mktzx.py
+            COMMENT "Writing zxboot-fast.tzx"
+            VERBATIM)
+    else()
+        set(ZXBOOT_TZX "")
+    endif()
     add_custom_command(
         OUTPUT ${WIFISETUP_BIN}
         COMMAND ${SJASMPLUS} --nologo --inc=${CMAKE_SOURCE_DIR}/sdk
@@ -132,7 +157,7 @@ if(SJASMPLUS)
         DEPENDS ${CMAKE_SOURCE_DIR}/host/turbo/harness.asm ${CMAKE_SOURCE_DIR}/zx/lib/turbo.asm
         COMMENT "Assembling host/turbo/harness -> turbo_harness.bin"
         VERBATIM)
-    add_custom_target(zx ALL DEPENDS ${MODEMTEST_TAP} ${ZXMENU_TAP} ${WIFISETUP_BIN} ${FETCHDEMO_TAP}
+    add_custom_target(zx ALL DEPENDS ${MODEMTEST_TAP} ${ZXMENU_TAP} ${ZXBOOT_TAP} ${ZXBOOT_TZX} ${WIFISETUP_BIN} ${FETCHDEMO_TAP}
                       ${VVV_BIN} ${URLTEST_BIN} ${ZX_MAP} ${TURBO_HARNESS} ${LINKTEST_BIN})
 else()
     message(STATUS "sjasmplus not found: skipping zx/ targets (install it and re-run cmake)")

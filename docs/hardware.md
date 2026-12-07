@@ -73,5 +73,7 @@ on the tip. Workarounds, with no board changes:
   `host/tests/data/`).
 - **The modem as its own analyser:** it logs every block it decodes, with
   checksums, over USB serial (`idf.py monitor`).
-- **The tape test** (hold PLAY 2-5 s) checks both directions in one go: the
-  Spectrum loads a program over EAR and saves known ROM bytes back over MIC.
+- **Both directions:** the menu's status line needs a request over MIC
+  and a reply over EAR; the Link Speed Test app counts good and bad fast
+  blocks. If the fast start doesn't load, hold PLAY 2-5 s for the menu at
+  ROM speed.

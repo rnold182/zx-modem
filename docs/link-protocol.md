@@ -44,7 +44,8 @@ Pilot length:
 |---|---|---|
 | client (`SA-BYTES`, flag >= 0x80) | 3223 (~2 s) | fixed by the ROM |
 | modem responses | 3223 (~2 s) | see below |
-| modem bootstrap tape (PLAY) | ROM standard (8063 / 3223) | a plain `LOAD ""` |
+| modem bootstrap tape (PLAY held 2-5 s) | ROM standard (8063 / 3223) | a plain `LOAD ""` |
+| modem fast start (PLAY) | 3223 for every ROM-speed block, then 256 | see below |
 
 Responses can't use a shorter pilot: after the first edge, `LD-BYTES` waits
 almost 1 s on purpose (`LD-WAIT`, ROM 0571), then needs 256 pairs of pilot
@@ -69,6 +70,14 @@ a fast response doesn't load, ask for it again at ROM speed with system `R`
 (§6.1) once the modem has gone quiet (~0.25 s without an edge); don't repeat
 the request, which would fetch again (and send a form twice).
 
+**The fast start** (firmware 0.11): PLAY sends `zxboot.tap` at ROM speed
+(header pilot 3223 too: the ROM is already waiting after `LOAD ""`; 0.5 s
+after each block), a BASIC program that copies its own turbo loader above
+RAMTOP. Then the menu's code (`zxmenu.bin`, loaded at 0x8000) as one block
+with flag `0xFF` at the fast timing above. If it doesn't load, the
+Spectrum says "Press PLAY again" and waits for it again; SPACE stops.
+Holding PLAY 2-5 s sends the old ROM-speed tape (`zxmenu.tap`) instead.
+
 Polarity doesn't matter; both sides time the gaps between edges.
 
 ### 2.2 Block format
@@ -92,7 +101,7 @@ with a fixed-size header block (§5).
 
 | Flag | Direction | Meaning |
 |---|---|---|
-| `0x00` / `0xFF` | modem -> Spectrum | ROM header/data (bootstrap tape only) |
+| `0x00` / `0xFF` | modem -> Spectrum | ROM header/data (bootstrap tape and fast start only) |
 | `0x80` | client -> modem | request |
 | `0x81` | client -> modem | request; respond fast (§2.1, firmware 0.10) |
 | `0x90` | modem -> client | response header (10 bytes) |

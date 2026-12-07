@@ -7,7 +7,7 @@
 #include "esp_err.h"
 
 #define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 10
+#define FW_VERSION_MINOR 11
 #define PROTO_VERSION    1
 
 /* The tape task: the only user of the transmitter. It answers requests and
@@ -19,6 +19,11 @@ void link_post_request(const uint8_t *blk, size_t len);
 
 /* Play a .tap image as a plain ROM tape. The image must stay valid. */
 void link_post_tape(const uint8_t *tap, size_t len, const char *name);
+
+/* The fast start: a .tap image (zxboot.tap) at ROM speed with short pauses,
+ * then code as one block, flag 0xFF, at the fast replies' timing. */
+void link_post_boot(const uint8_t *tap, size_t len, const uint8_t *code, size_t code_len,
+                    const char *name);
 
 /* True while the transmitter is busy. */
 bool link_sending(void);

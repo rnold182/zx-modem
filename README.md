@@ -65,7 +65,8 @@ request takes about 6 s and a one-line web reply about 10 s. Details:
    to the EAR/MIC sockets, and flash the firmware
    ([a release](#flashing-a-release), or [build it](#building)).
 2. On the Spectrum type `LOAD ""`, then press **PLAY** on the modem. The
-   ZX MODEM menu loads (about 20 s) and shows the modem's status.
+   ZX MODEM menu loads (about 13 s: a small loader at ROM speed, then the
+   menu at four times the speed) and shows the modem's status.
 3. Menu keys: 6/7 or the cursor keys move, ENTER or a digit chooses, R
    refreshes the status.
 4. **Wi-Fi Setup** scans and lists networks (a tick: connected, a dot:
@@ -77,8 +78,8 @@ PLAY button, decided when you let go:
 
 | Hold | Action |
 |---|---|
-| short | send the menu |
-| 2-5 s (LED white) | send a tape test program: it prints a message and `SAVE`s 32 ROM bytes, which the modem checks |
+| short | send the menu, fast start (if the Spectrum says "Press PLAY again", press it again) |
+| 2-5 s (LED white) | send the menu as a plain ROM-speed tape (about 40 s), for a Spectrum whose EAR input doesn't take the fast start |
 | 5 s or more (LED flashing red) | forget all saved Wi-Fi networks |
 
 LED: blue = sending, yellow = receiving, then green (good) or red (bad).

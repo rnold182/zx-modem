@@ -1048,3 +1048,5 @@ basic_end:
 	EMPTYTAP "zxmenu.tap"
 	SAVETAP  "zxmenu.tap", BASIC, "ZX MODEM", basic, basic_end - basic, 10
 	SAVETAP  "zxmenu.tap", CODE, "zxmodem", code_start, code_end - code_start
+	; the code alone, for the fast start (zx/boot/boot.asm, M9c)
+	SAVEBIN  "zxmenu.bin", code_start, code_end - code_start

@@ -1,8 +1,11 @@
 /*
- * zxmodem firmware - M2: link layer, system service, menu bootstrap.
+ * zxmodem firmware - the link, its services, the menu bootstrap.
  *
- * PLAY (short press): plays the ZX MODEM menu into EAR (type LOAD "" first).
- * PLAY (hold 2-5 s):  plays the tape test program instead (see testtape.c).
+ * PLAY (short press): the fast start into EAR (type LOAD "" first): a small
+ *                     BASIC loader at ROM speed, then the ZX MODEM menu at
+ *                     four times the speed (zx/boot/boot.asm).
+ * PLAY (hold 2-5 s):  the menu as a plain ROM-speed tape (zxmenu.tap), for a
+ *                     Spectrum whose EAR input doesn't take the fast block.
  * PLAY (hold 5 s+):   forgets all saved Wi-Fi networks.
  * Requests from the Spectrum (flag 0x80, or 0x81 for a fast reply) are answered by link.c; any other
  * block it SAVEs is decoded and logged.
@@ -23,7 +26,6 @@
 #include "led.h"
 #include "link.h"
 #include "netmgr.h"
-#include "testtape.h"
 
 #if CONFIG_IDF_TARGET_ESP32S3
 /* ESP32-S3 SuperMini on the rev B carrier board */
@@ -41,12 +43,18 @@
 #define LED_WS2812  false
 #endif
 
-#define TEST_TICKS    200           /* hold 2 s: tape test (10 ms ticks) */
+#define SLOW_TICKS    200           /* hold 2 s: the menu at ROM speed (10 ms ticks) */
 #define FORGET_TICKS  500           /* hold 5 s: forget all saved Wi-Fi networks */
 
-/* zx/menu, assembled by sjasmplus and embedded by main/CMakeLists.txt */
+/* zx/menu and zx/boot, assembled by sjasmplus and embedded by
+ * main/CMakeLists.txt: the menu as a ROM tape, its code alone, the fast
+ * start's loader */
 extern const uint8_t menu_tap_start[] asm("_binary_zxmenu_tap_start");
 extern const uint8_t menu_tap_end[] asm("_binary_zxmenu_tap_end");
+extern const uint8_t menu_bin_start[] asm("_binary_zxmenu_bin_start");
+extern const uint8_t menu_bin_end[] asm("_binary_zxmenu_bin_end");
+extern const uint8_t boot_tap_start[] asm("_binary_zxboot_tap_start");
+extern const uint8_t boot_tap_end[] asm("_binary_zxboot_tap_end");
 
 static const char *TAG = "zxmodem";
 
@@ -57,7 +65,6 @@ static volatile bool s_result_ok;
 
 static void on_block(tape_dec_event_t ev, const uint8_t *b, size_t len)
 {
-    static bool code_hdr;                   /* last header was CODE 0,32 */
     const char *what = ev == TAPE_DEC_BLOCK_OK ? "checksum OK"
                      : ev == TAPE_DEC_OVERFLOW ? "TOO LONG (cut)" : "CHECKSUM BAD";
 
@@ -77,15 +84,9 @@ static void on_block(tape_dec_event_t ev, const uint8_t *b, size_t len)
         ESP_LOGI(TAG, "  header: %s \"%.10s\", length %u, %s %u",
                  b[1] < 4 ? types[b[1]] : "?", (const char *)b + 2, dlen,
                  b[1] == 3 ? "start" : "autostart", p1);
-        code_hdr = b[1] == 3 && dlen == 32 && p1 == 0;
         return;
     }
     ESP_LOG_BUFFER_HEXDUMP(TAG, b + 1, len - 2 > 64 ? 64 : len - 2, ESP_LOG_INFO);
-    if (code_hdr && len == 34)
-        ESP_LOGI(TAG, "  ROM bytes %s the 48K ROM: two-way link works!",
-                 memcmp(b + 1, testtape_rom_start, sizeof testtape_rom_start) == 0
-                     ? "match" : "DO NOT match");
-    code_hdr = false;
 }
 
 /* ---- Main loop: button and LED -------------------------------------------- */
@@ -109,8 +110,6 @@ static void idle_led(int tick)
 
 void app_main(void)
 {
-    static uint8_t test_tap[256];
-    size_t test_len = testtape_build(test_tap, sizeof test_tap);
     gpio_config_t btn = {
         .pin_bit_mask = 1ULL << PIN_PLAY,
         .mode = GPIO_MODE_INPUT,
@@ -126,7 +125,7 @@ void app_main(void)
     ESP_ERROR_CHECK(netmgr_start());
     ESP_LOGI(TAG, "zxmodem %d.%d on %s: TX GPIO%d, RX GPIO%d, PLAY GPIO%d. "
              "Type LOAD \"\" on the Spectrum, then press PLAY "
-             "(hold 2 s: tape test, 5 s: forget Wi-Fi).",
+             "(hold 2 s: the menu at ROM speed, 5 s: forget Wi-Fi).",
              FW_VERSION_MAJOR, FW_VERSION_MINOR, CONFIG_IDF_TARGET, PIN_TX, PIN_RX, PIN_PLAY);
 
     for (;; tick++, vTaskDelay(pdMS_TO_TICKS(10))) {
@@ -137,18 +136,20 @@ void app_main(void)
         } else {
             if (held >= FORGET_TICKS)
                 netmgr_forget_all();
-            else if (held >= TEST_TICKS)
-                link_post_tape(test_tap, test_len, "tape test program");
+            else if (held >= SLOW_TICKS)
+                link_post_tape(menu_tap_start, menu_tap_end - menu_tap_start,
+                               "ZX MODEM menu, ROM speed");
             else if (held >= 3)
-                link_post_tape(menu_tap_start, menu_tap_end - menu_tap_start, "ZX MODEM menu");
+                link_post_boot(boot_tap_start, boot_tap_end - boot_tap_start, menu_bin_start,
+                               menu_bin_end - menu_bin_start, "ZX MODEM menu, fast start");
             held = 0;
         }
 
         /* While held, show what letting go would do: white after 2 s
-         * (tape test), fast red after 5 s (forget Wi-Fi). */
+         * (the menu at ROM speed), fast red after 5 s (forget Wi-Fi). */
         if (held >= FORGET_TICKS)
             led_set((tick / 10) % 2 ? 50 : 0, 0, 0);
-        else if (held >= TEST_TICKS)
+        else if (held >= SLOW_TICKS)
             led_set(30, 30, 30);
         else if (link_sending())
             led_set(0, 0, (tick / 25) % 2 ? 40 : 8);            /* blue, 2 Hz */
