@@ -1451,8 +1451,8 @@ s_ask:		db	"Search ZXDB, or a tape address:",0
 s_ask2:		db	"(/path: on spectrumcomputing)",0
 s_keys_edit:	db	"ENTER search  CAPS+1 back",0
 s_keys_load:	db	"ENTER load  CAPS+1 back",0
-s_keys_list:	db	"6/7 ENTER open N/M page CAPS+1",0
-s_keys_det:	db	"6/7 file  ENTER load  CAPS+1",0
+s_keys_list:	db	"6/7 ENTER N/M page CAPS+1 back",0
+s_keys_det:	db	"6/7 file ENTER load CAPS+1 back",0
 s_keys_back:	db	"CAPS+1 back",0
 s_searching:	db	"Searching ZXDB...",0
 s_opening:	db	"Fetching the details...",0
