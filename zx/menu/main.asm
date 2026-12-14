@@ -118,7 +118,9 @@ start:
 	call	reset_items		; built-in items until the modem lists its apps
 	call	add_builtins
 	call	draw_menu
-	call	fetch_items
+	ld	a,1			; fast replies from the first one: this menu
+	call	link_set_fast		;   came from the modem it talks to, which
+	call	fetch_items		;   can send them (V still turns them off before 0.10)
 
 main_loop:
 	halt				; wait for the next frame (keyboard is read then)

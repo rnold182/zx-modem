@@ -1,6 +1,6 @@
-idf_component_register(SRCS "main.c" "led.c" "link.c" "netmgr.c" "fetch.c" "apps.c" "svc_http.c" "svc_tape.c"
+idf_component_register(SRCS "main.c" "led.c" "link.c" "netmgr.c" "fetch.c" "apps.c" "svc_http.c" "svc_tape.c" "svc_zxdb.c"
                        INCLUDE_DIRS "."
-                       REQUIRES tape tapeio translit esp_driver_gpio esp_driver_rmt esp_timer
+                       REQUIRES tape tapeio translit zxdb esp_driver_gpio esp_driver_rmt esp_timer
                                 esp_wifi esp_netif esp_event nvs_flash lwip
                                 esp_http_client mbedtls esp_partition)
 

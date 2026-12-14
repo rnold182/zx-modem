@@ -22,6 +22,7 @@ enable_testing()
 
 add_subdirectory(components/tape)
 add_subdirectory(components/translit)
+add_subdirectory(components/zxdb)
 add_subdirectory(host)
 add_subdirectory(apps/zx-vvv/host)
 

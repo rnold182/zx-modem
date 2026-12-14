@@ -42,7 +42,7 @@ Pilot length:
 
 | Who sends | Pilot pulses | Why |
 |---|---|---|
-| client (`SA-BYTES`, flag >= 0x80) | 3223 (~2 s) | fixed by the ROM |
+| client (the menu's `link_request`) | 1024 (~0.63 s) | see below |
 | modem responses | 3223 (~2 s) | see below |
 | modem bootstrap tape (PLAY held 2-5 s) | ROM standard (8063 / 3223) | a plain `LOAD ""` |
 | modem fast start (PLAY) | 3223 for every ROM-speed block, then 256 | see below |
@@ -51,6 +51,16 @@ Responses can't use a shorter pilot: after the first edge, `LD-BYTES` waits
 almost 1 s on purpose (`LD-WAIT`, ROM 0571), then needs 256 pairs of pilot
 pulses (~0.32 s). A pilot under ~2200 pulses is over before the ROM starts
 listening. Only a client's own loader can shorten it: fast replies.
+
+Requests can: the modem's decoder believes a sync after 64 pilot pulses
+(`components/tape/tape_dec.c`). The menu's `link_request` (since
+2026-12-14) enters the ROM's `SA-BYTES` after its pilot setup (`SA-FLAG`,
+ROM 04D0) with 1024 pulses instead of the ROM's 3224, ~1.35 s less for
+every request. A client may send its next request as soon as a reply has
+loaded, so a modem must listen again within 0.3 s of its last block's
+end (pause included; firmware 0.12: 200 or 50 ms of pause, then a 100 ms
+echo guard), and accept a pilot of 64 pulses. A client using `SA-BYTES`
+itself (2 s of pilot) still works.
 
 **Fast replies** (firmware 0.10): a request with flag `0x81` gets its
 response at four times the ROM's speed, for a client with its own loader
@@ -124,12 +134,13 @@ New numbers are added here, in the same change that implements them.
 | `0x03` | basic: plain web fetch | §6.2 |
 | `0x04` | at: Zimodem-style AT commands | §6.3 *(planned)* |
 | `0x05` | tape: fetch a tape image and play it | §6.5 |
-| `0x06`-`0x3F` | more services, for apps | assigned here |
+| `0x06` | zxdb: search ZXDB, the Spectrum software database | §6.6 |
+| `0x07`-`0x3F` | more services, for apps | assigned here |
 | `0x40`-`0x7F` | experimental / private | never assigned; may clash |
 | `0x80`-`0xFF` | reserved | |
 
 An app that needs its own modem-side code gets a service number from the
-`0x06`-`0x3F` range, and documents its commands in its own folder.
+`0x07`-`0x3F` range, and documents its commands in its own folder.
 
 ### 4.2 Response types (header byte 0)
 
@@ -144,7 +155,9 @@ An app that needs its own modem-side code gets a service number from the
 | 6 | app code: header bytes 4-5 = load address | system `O` |
 | 7 | info | system `V` |
 | 8 | tape: a tape image is ready | tape `L` |
-| 9-63 | reserved for this document | |
+| 9 | zxdb list: a page of search results | zxdb `S` |
+| 10 | zxdb entry: one title and its tape files | zxdb `E` |
+| 11-63 | reserved for this document | |
 | 64-127 | defined by the service that sends them | |
 | 128-255 | reserved | |
 
@@ -418,6 +431,51 @@ comes from (the ZXDB Loader gets it from ZXDB).
 | 9 | `Tape too big (N KB)`, `File too big`, `Out of memory` | more than the modem's memory holds |
 | 10 | `TZX block 19 not supported` | a block this player can't play |
 | 11 | `No tape loaded` | `P` before a good `L` |
+
+### 6.6 ZXDB (0x06)
+
+Firmware 0.12. Searches ZXDB, the Spectrum software database, through its
+public API (api.zxinfo.dk v5), for the ZXDB Loader (app 3). The API answers
+in JSON (about 17 KB for ten results); the modem reads it as it comes and
+sends the Spectrum only the fields it shows, a few hundred bytes. Text is
+7-bit ASCII (transliterated, as `F` and `G`); numbers are little-endian.
+
+| Cmd | Arguments | Reply |
+|---|---|---|
+| `S` | `[page:1] text  ` | search software for a 16K or 48K machine (1-63 characters; `page` 0 = the first ten results). `zxdb list` (type 9), or `error` |
+| `E` | `[id:3]` | one title and its tape files. `zxdb entry` (type 10), or `error` |
+
+**`zxdb list` (type 9):** `[total:2][page:1][count:1]`, then `count` (0-10)
+titles, each `[id:3][year:2][avail:1][tlen:1] title [plen:1] publisher`.
+`total` is every match (65535 at most); the next page is `S` with `page+1`.
+
+**`zxdb entry` (type 10):** a title as above, then `[mlen:1] machine`
+(`48K`, `16K/48K`, ...) `[glen:1] genre [files:1]`, then `files` (0-12)
+tape files, each `[format:1 1 tap, 2 tzx][size:3][year:2][plen:1]
+publisher [clen:1] comment [pathlen:1] path`. `year` and `publisher` are
+those of the file's release (a re-release may differ from the original).
+The path is on `https://spectrumcomputing.co.uk` (prefix it and give it
+to tape `L`, §6.5).
+
+- **Lengths:** titles up to 40 characters, publisher, machine, genre and
+  comment up to 30, paths up to 160. `year` 0 = unknown.
+- **`avail`:** 0 available, 1 distribution denied, 2 missing in action (no
+  copy known), 3 never released, 4 anything else.
+- **Denied titles list no files.** A title whose rights holders refused
+  distribution is shown, marked, but never offered for loading; files from
+  ZXDB's `denied` folder are never listed either.
+- **Only tape images** are listed: `.tap` and `.tzx`, zipped or not.
+- **Memory:** the JSON goes into the download half of the `tapes` flash
+  partition (§6.5), so a search doesn't disturb a tape already loaded.
+  Without that partition it goes into RAM, and a long reply may be cut
+  (the titles that came are still sent).
+
+| Code | Message | When |
+|---|---|---|
+| 3 | the fetch's message (`No Wi-Fi`, `Timeout` ...) | ZXDB couldn't be reached |
+| 7 | `Bad request` | empty or over-long search text |
+| 8 | `ZXDB says HTTP 500`, `Bad reply from ZXDB` | ZXDB failed or sent something else |
+| 9 | `Not in ZXDB` | `E` for an id ZXDB doesn't have (HTTP 404) |
 
 ## 7. Compatibility rules
 

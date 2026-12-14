@@ -7,13 +7,14 @@ expansion port, no custom Spectrum audio code.
 
 On top of it runs a small app platform: a menu with a live status line
 (network, signal, IP, date and time), a Wi-Fi setup screen on the Spectrum
-itself, web fetches from BASIC, and an 8TML browser in progress
-([zx-vvv](apps/zx-vvv/)).
+itself, web fetches from BASIC, an 8TML browser ([zx-vvv](apps/zx-vvv/))
+and a game loader that searches ZXDB and plays the tape into EAR
+([ZXDB Loader](apps/zxdb/)).
 
-**Status:** the modem (Phase 1) works on a real 48K: two-way tape link, menu,
-Wi-Fi setup with saved networks, HTTP and HTTPS fetches for BASIC programs.
-The browser, zx-vvv, fetches 8TML pages and lays them out itself; links
-and colours are next.
+**Status:** works on a real 48K: two-way tape link (replies at four times
+the ROM's speed), menu, Wi-Fi setup with saved networks, HTTP and HTTPS
+fetches for BASIC programs, the zx-vvv browser (pages, links, stylesheets,
+forms) and the ZXDB Loader.
 
 ## Screenshots
 
@@ -101,6 +102,21 @@ can fetch a web page through it ([App API §5](docs/app-api.md#5-basic-programs)
 `https://` works too (the ESP32 does TLS). `RANDOMIZE USR 32768` goes back to
 the menu. A longer example: [`zx/basic/fetchdemo.asm`](zx/basic/fetchdemo.asm).
 
+## ZXDB Loader
+
+Find a game in [ZXDB](https://zxinfo.dk/), the Spectrum software database,
+and load it as if from a tape ([`apps/zxdb/`](apps/zxdb/)): type a few
+words, pick a title from the results (ten a page, with year and publisher),
+pick one of its tape files, ENTER. The modem fetches the file from
+spectrumcomputing.co.uk, unzips it, checks it and plays it into EAR with
+its own TZX player, while the app starts the ROM's `LOAD ""` on a machine
+set up as after power-on, so the game's own loader runs as from a real
+tape. Multi-load games stop the tape where they ask to; PLAY on the modem
+goes on.
+
+Titles whose rights holders refused distribution are listed, marked
+`DENIED`, but never offered for loading.
+
 ## zx-vvv, an 8TML browser
 
 [8TML](https://t8wn.com/8tml/) is a tiny markup language for a retro web:
@@ -126,7 +142,8 @@ from the ROM font.
 - **Tested hard:** every layout is checked against the reference tool,
   and a fuzzer runs the browser's own Z80 code in an emulated 48K on
   thousands of broken pages (`apps/zx-vvv/host/fuzztest.ps1`).
-- **Later:** forms. The home page is T8wn's own, served as live 8TML.
+- **Forms:** every field type, GET and POST. The home page is T8wn's own,
+  served as live 8TML.
 
 A page and how zx-vvv lays it out (the layout comes from the 8TML
 reference tool, the browser's test oracle):
@@ -151,7 +168,7 @@ markup: *emphasis*, <yellow>colours</>,
 
 [Releases](https://github.com/rnold182/zx-modem/releases) have the firmware
 for the **ESP32-S3** (the SuperMini on the carrier board) ready to flash,
-with the menu, Wi-Fi Setup and zx-vvv built in. No Wi-Fi network is built
+with the menu, Wi-Fi Setup, zx-vvv and the ZXDB Loader built in. No Wi-Fi network is built
 in: you choose one from the Spectrum (Wi-Fi Setup in the menu).
 
 | File | What |
@@ -182,8 +199,8 @@ let go.
 `/dev/cu.usbmodem…` on a Mac):
 
 ```
-esptool.py --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 zx-modem-0.11-esp32s3.bin
-esptool.py --chip esp32s3 -p COM5 -b 460800 write_flash 0x10000 zx-modem-0.11-esp32s3-app.bin
+esptool.py --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 zx-modem-0.12-esp32s3.bin
+esptool.py --chip esp32s3 -p COM5 -b 460800 write_flash 0x10000 zx-modem-0.12-esp32s3-app.bin
 ```
 
 The first line is a first install, the second an update. Updating from
@@ -248,9 +265,9 @@ canned answers.
 | `docs/` | the protocol standard, the app API, hardware notes |
 | `sdk/` | include files for apps |
 | `esp32/` | the ESP-IDF firmware (link, Wi-Fi/NTP, fetch, app registry, tape I/O) |
-| `components/` | portable C shared by firmware and host: `tape` (encoder/decoder), `translit` (UTF-8 to ASCII) |
+| `components/` | portable C shared by firmware and host: `tape` (encoder/decoder, TZX player), `translit` (UTF-8 to ASCII), `zxdb` (ZXDB's JSON as short records) |
 | `zx/` | Spectrum code inside the menu (`lib/`, `menu/`), BASIC examples (`basic/`), the first test program (`modemtest/`) |
-| `apps/` | Spectrum apps: `wifisetup/` (app 1), `zx-vvv/` (the browser, its own project) |
+| `apps/` | Spectrum apps: `wifisetup/` (app 1), `zx-vvv/` (the browser, its own project), `zxdb/` (the ZXDB Loader), `linktest/` (link speed test) |
 | `host/` | host tests and `tools/fake_reply.py` |
 | `hardware/` | the carrier PCB: KiCad project, generator scripts, BOM/CPL, design notes |
 

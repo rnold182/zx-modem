@@ -9,13 +9,24 @@
 ; exit instead (link_tape_ret), so SPACE becomes an error code and the calling
 ; program keeps running. Addresses checked against the 48K ROM disassembly.
 ;
+; Short request pilot (2026-12-14): the ROM's SA-BYTES plays a 2 s pilot
+; for a flag >= 0x80 (3224 pulses), long enough for a ROM loader, which
+; waits ~1 s before it listens. The modem's decoder needs only 64 pulses
+; (components/tape/tape_dec.c PILOT_NEEDED), so link_request enters SA-BYTES
+; after its pilot setup (SA-FLAG) with 1024 pulses, ~0.63 s, ~1.35 s less
+; for every request. Not shorter: after a reply the modem listens again only
+; after its last block's pause and an echo guard, up to 0.3 s (firmware
+; 0.12; esp32/main/link.c ECHO_GUARD_MS), and a program may send its next
+; request at once; the rest of the pilot is still 0.3 s.
+;
 ; Fast replies (M9b): with link_fast set (the menu sets it for firmware 0.10
 ; and later), requests go with flag 0x81 and the modem answers at four times
 ; the ROM's speed, loaded by turbo.asm. If a fast reply doesn't load, the
 ; modem is asked for it again at ROM speed (system R): it resends what it
 ; sent, without fetching again, so a form is never sent twice.
 
-ROM_SA_BYTES_NORET	equ	0x04C6	; SA-BYTES after PUSH SA/LD-RET: A flag, IX, DE
+ROM_SA_FLAG		equ	0x04D0	; SA-BYTES after it sets the pilot length in HL:
+					;   A flag, IX, DE, HL pilot, SA/LD-RET pushed
 ROM_LD_BYTES_NORET	equ	0x0562	; LD-BYTES after PUSH SA/LD-RET: set up as at 0556
 LINK_BORDCR		equ	23624	; system variable: border colour * 8
 
@@ -27,6 +38,8 @@ LINK_ERR_DATA		equ	4	; tape error in a data block
 ; The including program defines link_header: ds 10 (the last response
 ; header; the menu keeps it at a fixed address for apps).
 
+LINK_PILOT		equ	0x0300	; SA-BYTES: L pilot pulses, then 256 more for
+					;   each H down to 0: L=0 counts 256, so 1024
 LINK_QUIET_HI		equ	59	; link_quiet: ~0.25 s of 58 T-state samples / 256
 
 link_rx_ptr:	dw	0
@@ -65,7 +78,8 @@ link_request_flag:
 	ld	e,c
 	ld	hl,link_tape_ret
 	push	hl
-	jp	ROM_SA_BYTES_NORET
+	ld	hl,LINK_PILOT
+	jp	ROM_SA_FLAG
 
 ; link_load_block: load DE bytes to IX, expecting flag A. Carry set = OK.
 ; Fast (turbo.asm) when link_mode is set, else the ROM's LD-BYTES.

@@ -33,7 +33,8 @@ bool link_sending(void);
 
 /* For the services, on the link task only (docs/link-protocol.md 4.2, 5.2). */
 enum { RESP_BODY = 0, RESP_ERROR = 1, RESP_URLINFO = 3, RESP_NETLIST = 4, RESP_WIFI = 5,
-       RESP_OVERLAY = 6, RESP_INFO = 7, RESP_TAPE = 8 };
+       RESP_OVERLAY = 6, RESP_INFO = 7, RESP_TAPE = 8,
+       RESP_ZXDB_LIST = 9, RESP_ZXDB_ENTRY = 10 };
 enum { LINK_TRUNCATED = 0x02 };     /* header flag: the modem cut the data */
 
 /* One response, in chunks of up to 1024 bytes. field45 = header bytes 4-5
@@ -56,5 +57,15 @@ void svc_http(uint8_t cmd, const uint8_t *args, size_t nargs);
 void svc_tape(uint8_t cmd, const uint8_t *args, size_t nargs);
 bool svc_tape_paused(void);
 void svc_tape_resume(void);
+
+/* For the zxdb service: fetch an API reply into the tape store's scratch
+ * half (any size up to 512 KB; without the store, the 32 KB fetch buffer)
+ * and map it. NULL: failed, msg set. svc_tape_scratch_done unmaps it. */
+const char *svc_tape_scratch_fetch(const char *url, size_t *len, int *status, char *msg,
+                                   size_t msg_size);
+void svc_tape_scratch_done(void);
+
+/* The zxdb service (svc_zxdb.c). */
+void svc_zxdb(uint8_t cmd, const uint8_t *args, size_t nargs);
 
 #endif

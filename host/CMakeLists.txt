@@ -13,7 +13,12 @@ target_compile_options(zxfuzz PRIVATE -O2)
 # turbotest: the turbo loader (zx/lib/turbo.asm) in an emulated Z80 (M9a).
 add_executable(turbotest turbo/turbotest.c)
 target_include_directories(turbotest PRIVATE ${CMAKE_SOURCE_DIR}/host/third_party/chips)
-target_link_libraries(turbotest PRIVATE tape)
+target_link_libraries(turbotest PRIVATE tape zxdb)
 target_compile_options(turbotest PRIVATE -O2)
+
+# zxdbdump: the zxdb service's records from a saved API reply, as text
+# (host/tools/zxdbtest.py compares them with the JSON).
+add_executable(zxdbdump zxdbdump.c)
+target_link_libraries(zxdbdump PRIVATE zxdb)
 
 add_subdirectory(tests)

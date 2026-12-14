@@ -185,18 +185,20 @@ static bool zip_find(const uint8_t *z, size_t n, zip_entry_t *e, char *name, siz
 }
 
 /* Inflate (or copy) an entry into the tape half of the partition, through a
- * 32 KB window in RAM: deflate looks back at most that far, and each piece
- * goes to flash as it comes. */
-static bool unzip_to_flash(const zip_entry_t *e, flash_out_t *o, char *msg, size_t msg_size)
+ * 32 KB window in RAM (win: the fetch buffer, free once the download is in
+ * flash; a 32 KB block from the heap isn't always there): deflate looks
+ * back at most that far, and each piece goes to flash as it comes. */
+static bool unzip_to_flash(const zip_entry_t *e, flash_out_t *o, uint8_t *win, char *msg,
+                           size_t msg_size)
 {
-    uint8_t *win = malloc(WINDOW);
     tinfl_decompressor *r = malloc(sizeof *r);
     size_t in_off = 0, win_off = 0;
     uint32_t crc = 0;
-    bool ok = win && r;
+    bool ok = r != NULL;
 
     if (!ok)
-        snprintf(msg, msg_size, "Out of memory");
+        snprintf(msg, msg_size, "Out of memory (%u KB free)",
+                 (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024));
     if (ok && e->usize > HALF) {
         ok = false;
         snprintf(msg, msg_size, "Tape too big (%u KB)", (unsigned)(e->usize / 1024));
@@ -223,7 +225,6 @@ static bool unzip_to_flash(const zip_entry_t *e, flash_out_t *o, char *msg, size
         } while (ok && st == TINFL_STATUS_HAS_MORE_OUTPUT);
         ok = ok && st == TINFL_STATUS_DONE;
     }
-    free(win);
     free(r);
     if (ok && (o->len != e->usize || crc != e->crc))
         ok = false;
@@ -283,6 +284,7 @@ static void load(const char *url)
     const char *slash;
 
     unmap();                                /* the old tape goes */
+    svc_tape_scratch_done();                /* the download half is rewritten */
     if (!s_part)
         s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, PART_SUBTYPE, "tapes");
     if (s_part) {
@@ -322,7 +324,9 @@ static void load(const char *url)
             return;
         }
         if (s_part) {
-            if (!unzip_to_flash(&e, &out_tape, msg, sizeof msg)) {
+            if (cap < WINDOW)
+                snprintf(msg, sizeof msg, "Out of memory");   /* (never: 32 KB) */
+            if (cap < WINDOW || !unzip_to_flash(&e, &out_tape, buf, msg, sizeof msg)) {
                 unmap();
                 link_send_error_code(strstr(msg, "big") || strstr(msg, "memory") ? ERR_TOO_BIG
                                                                                  : ERR_NOT_TAPE, msg);
@@ -339,9 +343,18 @@ static void load(const char *url)
             len = e.usize;
             img = s_tape.ram;
         }
-    } else if (s_part) {                    /* a .tzx or .tap: played where it is */
-        len = res.len;
-        img = dl;
+    } else if (s_part) {                    /* a .tzx or .tap: into the tape half too, */
+        for (size_t off = 0; off < res.len; off += cap) {   /* so the download half */
+            size_t n = res.len - off < cap ? res.len - off : cap;   /* stays scratch */
+            memcpy(buf, dl + off, n);       /* (through RAM: no flash read */
+            if (out_write(&out_tape, buf, n) != ESP_OK) {   /*  while writing) */
+                unmap();
+                link_send_error_code(ERR_TOO_BIG, "Can't store the tape");
+                return;
+            }
+        }
+        len = out_tape.len;
+        img = map(HALF, len);
     } else {
         len = res.len;
         s_tape.ram = malloc(len ? len : 1);
@@ -380,6 +393,52 @@ static void load(const char *url)
     for (size_t i = 0; i < nl; i++)         /* the Spectrum shows ASCII only */
         d[6 + i] = name[i] >= 32 && name[i] < 127 ? name[i] : '?';
     link_send(RESP_TAPE, d, 6 + nl, (uint16_t)res.status);
+}
+
+/* Scratch: an API reply into the download half (the zxdb service), read
+ * through its own map while the tape stays where it is. */
+static esp_partition_mmap_handle_t s_scratch_map;
+static bool s_scratch_mapped;
+
+const char *svc_tape_scratch_fetch(const char *url, size_t *len, int *status, char *msg,
+                                   size_t msg_size)
+{
+    size_t cap;
+    uint8_t *buf = fetch_buffer(&cap);
+    flash_out_t out = { 0, 0, 0 };
+    fetch_opts_t opts = { 0 };
+    fetch_result_t res;
+    const void *p;
+
+    svc_tape_scratch_done();
+    if (!s_part)
+        s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, PART_SUBTYPE, "tapes");
+    if (s_part) {
+        opts.sink = dl_sink;
+        opts.sink_arg = &out;
+        opts.sink_cap = HALF;
+    }
+    opts.accept = "application/json";
+    if (fetch_get(url, &opts, buf, cap, &res, msg, msg_size) != ESP_OK || res.err)
+        return NULL;
+    *status = res.status;
+    *len = res.len;
+    if (!s_part)                            /* the fetch buffer (maybe cut) */
+        return (const char *)buf;
+    if (esp_partition_mmap(s_part, 0, res.len ? res.len : 1, ESP_PARTITION_MMAP_DATA, &p,
+                           &s_scratch_map) != ESP_OK) {
+        snprintf(msg, msg_size, "Can't read the store");
+        return NULL;
+    }
+    s_scratch_mapped = true;
+    return p;
+}
+
+void svc_tape_scratch_done(void)
+{
+    if (s_scratch_mapped)
+        esp_partition_munmap(s_scratch_map);
+    s_scratch_mapped = false;
 }
 
 static bool next_pulse(void *arg, tape_pulse_t *p)

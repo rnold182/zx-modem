@@ -21,9 +21,15 @@
 
 #define REQ_MAX       4098          /* flag + 4096 payload + checksum (a form) */
 #define CHUNK_MAX    0xFFFF        /* a reply is one chunk (the header's 16-bit length) */
-#define ECHO_GUARD_MS 300           /* receiver stays off a little after TX */
+/* The receiver stays off a little after TX, against our own edges echoing
+ * back (EAR and MIC share the ULA's pin). It starts after the last block's
+ * pause, which is silent already, so it can be short: the client may send
+ * its next request at once, with a pilot of only 1024 pulses (~0.63 s,
+ * zx/lib/net.asm LINK_PILOT), and at most pause + guard (200 + 100 ms) of
+ * it goes unheard. */
+#define ECHO_GUARD_MS 100
 
-enum { SVC_SYSTEM = 0x00, SVC_HTTP = 0x01, SVC_BASIC = 0x03, SVC_TAPE = 0x05 };
+enum { SVC_SYSTEM = 0x00, SVC_HTTP = 0x01, SVC_BASIC = 0x03, SVC_TAPE = 0x05, SVC_ZXDB = 0x06 };
 enum { HDR_FLAG = 0x90, DATA_FLAG = 0x91, FINAL = 0x01 };
 
 typedef struct {
@@ -425,6 +431,8 @@ static void handle_request(const uint8_t *blk, size_t len)
         svc_http(cmd, args, nargs);
     else if (svc == SVC_TAPE)
         svc_tape(cmd, args, nargs);
+    else if (svc == SVC_ZXDB)
+        svc_zxdb(cmd, args, nargs);
     else if (svc != SVC_SYSTEM)
         link_send_error("Unknown request");
     else if (cmd == 'V')
