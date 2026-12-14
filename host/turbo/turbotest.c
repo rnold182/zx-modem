@@ -21,6 +21,8 @@
 #include "z80.h"
 #include "tape.h"
 #include "zxdb.h"
+#include "snap.h"
+#include <dirent.h>
 
 #include <ctype.h>
 #include <math.h>
@@ -590,275 +592,6 @@ static int run_request(const char *dir, const char *rom)
     return ok;
 }
 
-/* ---- The ZXDB Loader's screens (apps/zxdb), the modem played here ------ */
-
-/* The app runs on the real ROM and menu; link_request and link_receive are
- * answered at once, as the modem would answer: zxdb S and E from API
- * replies saved by host/tools/zxdbtest.py (build/zxdbjson), through the
- * same record builders as the firmware (components/zxdb); tape L with a
- * made-up tape. Keys come from a script; SHOT prints the screen as text.
- *
- *   turbotest --zxdb "t:dizzy ENTER SHOT 6 ENTER SHOT ..."
- *   t:TEXT types it (_ = space), ENTER, C1 (CAPS+1), 6, 7, N, M, SHOT, a
- *   single letter or digit; the run ends at the script's end, when the app
- *   asks to play (tape P: then LOAD "" must start) or returns to the menu. */
-
-static void type_keys(const int (*keys)[2], int n);
-
-#define API_LINK_RECEIVE 32826
-#define API_LINK_HEADER  32786
-
-static uint8_t zx_reply[4096];
-static size_t zx_reply_len;
-static int zx_reply_type = -1, zx_played, zx_loading;
-static uint16_t zx_status;
-
-static void zx_error(int code, const char *text)
-{
-    zx_reply[0] = (uint8_t)code;
-    zx_reply_len = 1 + strlen(text);
-    memcpy(zx_reply + 1, text, zx_reply_len - 1);
-    zx_reply_type = 1;
-}
-
-/* The modem hears a request. */
-static void zx_request(const char *dir, const uint8_t *r, size_t n)
-{
-    static char json[1 << 20];
-    char path[700], text[80];
-    long len;
-
-    zx_status = 200;
-    if (n >= 4 && r[0] == 0x06 && r[1] == 'S') {
-        size_t k = 0;
-        for (size_t i = 3; i < n && r[i] && k < sizeof text - 1; i++)
-            text[k++] = r[i] == ' ' ? '_' : (char)r[i];
-        text[k] = 0;
-        printf("  > zxdb S page %u \"%s\"\n", r[2], text);
-        snprintf(path, sizeof path, "%s/zxdbjson/search-%s-%u.json", dir, text, r[2]);
-        len = read_file(path, (uint8_t *)json, sizeof json);
-        if (len <= 0) {
-            zx_error(3, "No saved reply (test)");
-            return;
-        }
-        zx_reply_len = zxdb_search_records(json, (size_t)len, r[2], zx_reply, sizeof zx_reply);
-        zx_reply_type = zx_reply_len ? 9 : 1;
-        if (!zx_reply_len)
-            zx_error(8, "Bad reply from ZXDB");
-    } else if (n >= 5 && r[0] == 0x06 && r[1] == 'E') {
-        unsigned id = r[2] | r[3] << 8 | (unsigned)r[4] << 16;
-        printf("  > zxdb E %u\n", id);
-        snprintf(path, sizeof path, "%s/zxdbjson/e%07u.json", dir, id);
-        len = read_file(path, (uint8_t *)json, sizeof json);
-        if (len <= 0) {
-            zx_error(9, "Not in ZXDB");
-            return;
-        }
-        zx_reply_len = zxdb_entry_record(json, (size_t)len, zx_reply, 3072);
-        zx_reply_type = zx_reply_len ? 10 : 1;
-        if (!zx_reply_len)
-            zx_error(8, "Bad reply from ZXDB");
-    } else if (n >= 3 && r[0] == 0x05 && r[1] == 'L') {
-        const char *url = (const char *)r + 2, *name = strrchr(url, '/');
-        printf("  > tape L %.*s\n", (int)strnlen(url, n - 2), url);
-        name = name ? name + 1 : url;
-        zx_reply[0] = 2;                    /* tzx, 4 blocks, 3:49, no stops */
-        zx_reply[1] = 4, zx_reply[2] = 0;
-        zx_reply[3] = 229, zx_reply[4] = 0;
-        zx_reply[5] = 0;
-        zx_reply_len = 6 + strnlen(name, 32);
-        memcpy(zx_reply + 6, name, zx_reply_len - 6);
-        zx_reply_type = 8;
-    } else if (n >= 2 && r[0] == 0x05 && r[1] == 'P') {
-        printf("  > tape P\n");
-        zx_played = 1;
-        zx_reply_type = -1;
-    } else {
-        printf("  > ?? %u bytes: %02X %02X\n", (unsigned)n, r[0], n > 1 ? r[1] : 0);
-        zx_error(7, "Unknown request");
-    }
-}
-
-/* The screen as text: each cell against the ROM font, either way round
- * (other glyphs '#'); a '*' after a row that has a highlighted cell (a
- * paper that isn't black). */
-static void zx_shot(const char *label)
-{
-    printf("  --- %s\n", label);
-    for (int r = 0; r < 24; r++) {
-        char line[33];
-        int hl = 0, last = -1;
-        for (int c = 0; c < 32; c++) {
-            uint8_t cell[8], attr = mem[0x5800 + r * 32 + c];
-            int ch = '#';
-            for (int l = 0; l < 8; l++)
-                cell[l] = mem[0x4000 | ((r & 0x18) << 8) | ((r & 7) << 5) | c | (l << 8)];
-            for (int g = 32; g < 128 && ch == '#'; g++) {
-                const uint8_t *f = mem + 0x3D00 + (g - 32) * 8;
-                int same = 1, inv = 1;
-                for (int l = 0; l < 8; l++) {
-                    same &= cell[l] == f[l];
-                    inv &= cell[l] == (uint8_t)~f[l];
-                }
-                if (same || inv)
-                    ch = g;
-            }
-            line[c] = (char)ch;
-            if (ch != ' ')
-                last = c;
-            if (attr & 0x38)
-                hl = 1;
-        }
-        line[last + 1] = 0;
-        printf("  %2d|%s%s\n", r, line, hl && r ? "   *" : "");
-    }
-}
-
-static int zx_key(const char *t)
-{
-    static const char *rows[8] = { "\001ZXCV", "ASDFG", "QWERT", "12345", "09876", "POIUY",
-                                   "\rLKJH", " \002MNB" };
-    int up = toupper((unsigned char)*t);
-    for (int r = 0; r < 8; r++)
-        for (int b = 0; b < 5; b++)
-            if (rows[r][b] == up)
-                return r * 8 + b;
-    return -1;
-}
-
-static const char *zx_dir;
-
-/* Every step: link_request and link_receive answered at once. */
-static uint16_t zx_hook(uint16_t pc)
-{
-    static int watch = -2;
-    if (watch == -2)
-        watch = getenv("ZX_WATCH") ? (int)strtol(getenv("ZX_WATCH"), NULL, 16) : -1;
-    if (pc == watch)                        /* ZX_WATCH=hex: registers there */
-        fprintf(stderr, "  @%04X %.2f s: A %02X BC %04X HL %04X LAST_K %02X FLAGS %02X MODE %02X\n",
-                pc, (double)T / 3500000, cpu.a, cpu.bc, cpu.hl, mem[23560], mem[23611], mem[23617]);
-    if (zx_played && pc == 0x12B4)          /* start_load reached the ROM */
-        zx_loading = 1;
-    if (pc == API_LINK_REQUEST) {
-        zx_request(zx_dir, mem + cpu.hl, cpu.bc);
-        pins = z80_prefetch(&cpu, pop16());
-        return cpu.pc;
-    }
-    if (pc == API_LINK_RECEIVE) {
-        if (zx_reply_type < 0 || zx_reply_len > cpu.de) {
-            cpu.a = zx_reply_type < 0 ? 2 : 3;   /* SPACE / too long */
-            cpu.f &= (uint8_t)~Z80_CF;
-        } else {
-            uint8_t h[10] = { (uint8_t)zx_reply_type, 1, (uint8_t)zx_reply_len,
-                              (uint8_t)(zx_reply_len >> 8), (uint8_t)zx_reply_len,
-                              (uint8_t)(zx_reply_len >> 8), 0, 1, (uint8_t)zx_status,
-                              (uint8_t)(zx_status >> 8) };
-            memcpy(mem + API_LINK_HEADER, h, sizeof h);
-            memcpy(mem + cpu.ix, zx_reply, zx_reply_len);
-            cpu.a = (uint8_t)zx_reply_type;
-            cpu.bc = (uint16_t)zx_reply_len;
-            cpu.f |= Z80_CF;
-        }
-        zx_reply_type = -1;
-        pins = z80_prefetch(&cpu, pop16());
-        return cpu.pc;
-    }
-    return pc;
-}
-
-static int run_zxdb(const char *dir, const char *rom, const char *script)
-{
-    char path[600], tok[128];
-    const char *s = script;
-    uint16_t pc = 0;
-    int ok = 1;
-
-    memset(mem, 0, sizeof mem);
-    if (read_file(rom, mem, 16384) != 16384)
-        die("no 48K ROM at %s (--rom)", rom);
-    with_int = 1;
-    frame_phase = 0;
-    T = 0;
-    n_edges = edge_i = 0;
-    level = 0;
-    pins = z80_init(&cpu);
-    while (T < 150ull * FRAME_T)
-        tick();
-    snprintf(path, sizeof path, "%s/zxmenu.tap", dir);
-    load_tap_code(path);
-    snprintf(path, sizeof path, "%s/zxdb.bin", dir);
-    if (read_file(path, mem + 0xA000, 0xFF58 - 0xA000) <= 0)
-        die("no %s", path);
-    mem[0xFFF0] = 0x18;                     /* the app returns here: JR $ */
-    mem[0xFFF1] = 0xFE;
-    cpu.sp = 0x7F00;
-    cpu.sp -= 2;
-    mem[cpu.sp] = 0xF0;
-    mem[cpu.sp + 1] = 0xFF;
-    zx_dir = dir;
-    step_hook = zx_hook;
-    mem[23611] |= 0x08;                     /* FLAGS: L mode, as after RUN */
-    pins = z80_prefetch(&cpu, 0xA000);
-
-    for (;;) {
-        int keys[2][2] = { { -1, -1 }, { -1, -1 } }, nk = 0, n = 0;
-        uint64_t settle = T + 40 * FRAME_T;
-        /* run until the app has settled (requests answered at once) */
-        while (T < settle) {
-            pc = step();
-            if (pc == 0xFFF0) {
-                printf("  (back in the menu)\n");
-                return ok;
-            }
-            if (zx_loading) {
-                printf("  (LOAD \"\" started by the ROM)\n");
-                zx_shot("after start_load");
-                return ok;
-            }
-        }
-        if (zx_played) {
-            printf("  PLAY asked, but LOAD \"\" didn't start\n");
-            return 0;
-        }
-        while (*s == ' ')
-            s++;
-        if (!*s) {
-            printf("  (end: PC %04X, SP %04X)\n", pc, cpu.sp);
-            zx_shot("end");
-            return ok;
-        }
-        while (*s && *s != ' ' && n < (int)sizeof tok - 1)
-            tok[n++] = *s++;
-        tok[n] = 0;
-        if (!strcmp(tok, "SHOT")) {
-            zx_shot("shot");
-            continue;
-        }
-        if (!strncmp(tok, "t:", 2)) {
-            for (const char *c = tok + 2; *c; c++) {
-                static const char sym[] = "/V.M:Z-J_0";   /* SYMBOL SHIFT + key */
-                const char *y = *c != '_' ? strchr(sym, *c) : NULL;
-                int k[1][2] = { { *c == '_' ? 7 * 8 : zx_key(c), -1 } };
-                if (y && (y - sym) % 2 == 0)
-                    k[0][0] = 7 * 8 + 1, k[0][1] = zx_key(y + 1);
-                if (k[0][0] < 0)
-                    die("no key for '%c'", *c);
-                type_keys((const int (*)[2])k, 1);
-            }
-            continue;
-        }
-        if (!strcmp(tok, "ENTER"))
-            keys[0][0] = 6 * 8, nk = 1;
-        else if (tok[0] == 'C' && tok[1] >= '0' && tok[1] <= '9' && !tok[2])
-            keys[0][0] = 0, keys[0][1] = zx_key(tok + 1), nk = 1;   /* CAPS+n */
-        else if (!tok[1] && zx_key(tok) >= 0)
-            keys[0][0] = zx_key(tok), nk = 1;
-        else
-            die("unknown script word %s", tok);
-        type_keys((const int (*)[2])keys, nk);
-    }
-}
-
 /* ---- The menu's link_receive with fast replies (M9b) ----------------- */
 
 /* The modem's timings (esp32/main/link.c): ROM replies, fast replies. */
@@ -1116,6 +849,561 @@ static int boot_case(const char *name, const char *rom, const char *tap_path,
     return good;
 }
 
+/* ---- A snapshot through the loader stub (zx/snap, ZXDB Loader Z5) ------- */
+
+/* The stub, relocated and filled in as the modem does it (components/snap),
+ * runs in the emulated 48K: it asks for the memory (its MIC output is the
+ * request), the blocks come as the modem plays them, and when the game's
+ * PC is reached the RAM and every register are checked against the
+ * snapshot. damage: the first block 0 arrives with a wrong byte (the stub
+ * must wait for block 1 to end, as the modem is deaf while it plays, and
+ * ask again). The screen goes to --dump. */
+static uint8_t snap_ram[SNAP_RAM];
+
+static bool snap_put(void *arg, size_t off, const uint8_t *d, size_t n)
+{
+    (void)arg;
+    if (off + n > SNAP_RAM)
+        return false;
+    memcpy(snap_ram + off, d, n);
+    return true;
+}
+
+static int snap_flip = -1;                  /* block byte to damage, once */
+
+static uint8_t snap_get_damaged(void *arg, size_t i)
+{
+    uint8_t b = snap_img_get(arg, i);
+    return (int)i == snap_flip ? (uint8_t)(b ^ 0x10) : b;
+}
+
+/* The memory blocks from time t, as the modem plays them. */
+static uint64_t snap_edges(uint64_t t, snap_img_t *im, int damage)  /* -> the end */
+{
+    edges = edge_buf;
+    n_edges = edge_i = 0;
+    level = 0;
+    for (int b = 0; b < 2; b++) {
+        size_t len = snap_img_block(im, b);
+        tape_enc_t e;
+        tape_pulse_t p;
+        if (!len)
+            continue;
+        snap_flip = damage && b == 0 ? (int)len / 2 : -1;
+        tape_enc_init_get(&e, &fast_reply, snap_get_damaged, im, len);
+        while (tape_enc_next(&e, &p)) {
+            edge_buf[n_edges++] = t;
+            if (p.pause) {
+                t += (uint64_t)fast_reply.pause_ms * 3500;
+                break;
+            }
+            t += p.tstates;
+        }
+    }
+    return t;
+}
+
+/* The modem's side of a snapshot: read, planned, the stub made (as
+ * svc_tape.c does it). */
+static struct {
+    int ready, asks, lost, at_tail, done, damage;
+    uint64_t busy;                          /* the modem plays until then */
+    snap_regs_t r;
+    snap_plan_t plan;
+    snap_img_t im;
+    uint8_t stub[1024];
+    size_t stub_n;
+    uint16_t s_blocks;                      /* the stub's "blocks" label */
+    uint64_t start;
+} zs;
+
+/* 1 ready, 0 no plan, 2 refused (msg says why). */
+static int snap_prepare(const char *dir, const char *path, char *msg, size_t msg_size)
+{
+    static uint8_t file[1 << 20], pkg[1024];
+    char path2[600];
+    long n = read_file(path, file, sizeof file);
+    size_t pkg_n, plen = strlen(path);
+    uint16_t e_len;
+    int sna = plen > 4 && (path[plen - 1] | 0x20) == 'a';
+
+    memset(&zs, 0, sizeof zs);
+    if (n <= 0 || n == (long)sizeof file) {
+        snprintf(msg, msg_size, "no file (or too big)");
+        return 2;
+    }
+    if (!snap_read(file, (size_t)n, sna, &zs.r, snap_put, NULL, msg, msg_size))
+        return 2;
+    snprintf(path2, sizeof path2, "%s/snapstub.bin", dir);
+    pkg_n = (size_t)read_file(path2, pkg, sizeof pkg);
+    e_len = snap_stub_len(pkg, pkg_n);
+    if (!e_len)
+        die("bad %s", path2);
+    snprintf(path2, sizeof path2, "%s/snapstub.sym", dir);
+    zs.s_blocks = sym(path2, "blocks");
+    if (!snap_plan(snap_ram, &zs.r, e_len, &zs.plan, msg, msg_size))
+        return 0;
+    zs.stub_n = snap_stub(pkg, pkg_n, &zs.r, &zs.plan, zs.stub, sizeof zs.stub);
+    snap_img_init(&zs.im, snap_ram, &zs.r, &zs.plan);
+    zs.ready = 1;
+    return 1;
+}
+
+/* Every step while a snapshot loads: the stub's requests answered with the
+ * blocks, and the game's start noticed. */
+static void snap_watch(uint16_t pc)
+{
+    if (!zs.ready || zs.done)
+        return;
+    if (pc == (uint16_t)(zs.plan.e_start + zs.s_blocks) && !zs.at_tail) {
+        if (!zs.asks++)
+            zs.start = T;
+        if (T < zs.busy) {                  /* the modem is still playing: */
+            zs.lost++;                      /*   it doesn't hear the request */
+            return;
+        }
+        /* the request is out: the modem plays the blocks ~0.2 s later, and
+         * listens again 0.1 s after the end */
+        zs.busy = snap_edges(T + 700000, &zs.im, zs.damage && zs.asks == 1) + 350000;
+    }
+    if (pc == zs.plan.t_start)
+        zs.at_tail = 1;
+    if (zs.at_tail && pc == zs.r.pc)
+        zs.done = 1;
+}
+
+/* RAM and registers against the snapshot; 1 = all right. */
+static int snap_check(void)
+{
+    unsigned bad = 0, first = 0;
+    const snap_regs_t *r = &zs.r;
+    int regs, rdiff, ok;
+
+    for (unsigned a = 0x4000; a < 0x10000; a++) {
+        if (a >= zs.plan.t_start && a < (unsigned)zs.plan.t_start + SNAP_TAIL)
+            continue;                       /* below SP: the tail */
+        if (mem[a] != snap_ram[a - 0x4000] && !bad++)
+            first = a;
+    }
+    regs = cpu.af == r->af && cpu.bc == r->bc && cpu.de == r->de && cpu.hl == r->hl &&
+           cpu.af2 == r->af2 && cpu.bc2 == r->bc2 && cpu.de2 == r->de2 && cpu.hl2 == r->hl2 &&
+           cpu.ix == r->ix && cpu.iy == r->iy && cpu.sp == r->sp && cpu.i == r->i &&
+           cpu.im == r->im && cpu.iff1 == (r->iff1 != 0);
+    rdiff = ((cpu.r & 0x7F) - (r->r & 0x7F)) & 0x7F;
+    ok = !bad && regs && (cpu.r & 0x80) == (r->r & 0x80) && rdiff <= 1;
+    printf("%s  %.1f s, %d request(s)", ok ? "ok  " : "FAIL", (double)(T - zs.start) / 3500000,
+           zs.asks);
+    if (zs.lost)
+        printf(" (%d unheard)", zs.lost);
+    if (bad)
+        printf(", %u RAM byte(s) differ (first %04X)", bad, first);
+    if (!regs)
+        printf(", registers: AF %04X/%04X BC %04X/%04X DE %04X/%04X HL %04X/%04X SP %04X/%04X"
+               " IX %04X/%04X IY %04X/%04X I %02X/%02X IM %d/%d IFF %d/%d",
+               cpu.af, r->af, cpu.bc, r->bc, cpu.de, r->de, cpu.hl, r->hl, cpu.sp, r->sp, cpu.ix,
+               r->ix, cpu.iy, r->iy, cpu.i, r->i, cpu.im, r->im, cpu.iff1, r->iff1);
+    if (rdiff > 1)
+        printf(", R %02X/%02X", cpu.r, r->r);
+    printf("\n");
+    return ok;
+}
+
+static void dump_screen(void)
+{
+    if (dump_path) {
+        FILE *f = fopen(dump_path, "wb");
+        if (f) {
+            fwrite(mem + 0x4000, 1, 6912, f);
+            fclose(f);
+        }
+    }
+}
+
+static int run_snap(const char *dir, const char *rom, const char *path, int damage)
+{
+    char msg[64];
+    int r = snap_prepare(dir, path, msg, sizeof msg), ok;
+    uint64_t limit;
+
+    if (r != 1) {
+        printf("  %-40.40s %s: %s\n", path, r ? "refused" : "no plan", msg);
+        return r;
+    }
+    zs.damage = damage;
+    memset(mem, 0, sizeof mem);
+    if (read_file(rom, mem, 16384) != 16384)
+        die("no 48K ROM at %s (--rom)", rom);
+    with_int = 1;
+    frame_phase = 0;
+    T = 0;
+    edges = edge_buf;
+    n_edges = edge_i = 0;
+    level = 0;
+    pins = z80_init(&cpu);
+    while (T < 150ull * FRAME_T)            /* the ROM's start: a machine running */
+        step();
+    for (size_t i = 0x5C00; i < 0x10000; i++)   /* what was there: anything */
+        mem[i] = (uint8_t)(i * 13 + 7);
+    memcpy(mem + zs.plan.e_start, zs.stub, zs.stub_n);
+    pins = z80_prefetch(&cpu, zs.plan.e_start);
+    limit = T + 3500000ull * 300;
+    while (T < limit && !zs.done)
+        snap_watch(step());
+    printf("  %-40.40s %s, E %04X+%u (%02X), tail %04X: ", path,
+           (path[strlen(path) - 1] | 0x20) == 'a' ? "sna" : "z80", zs.plan.e_start, zs.plan.e_len,
+           zs.plan.e_val, zs.plan.t_start);
+    if (!zs.done) {
+        printf("FAIL: never reached PC %04X (%d request(s), at %04X)\n", zs.r.pc, zs.asks, cpu.pc);
+        return 0;
+    }
+    ok = snap_check();
+    for (uint64_t end = T + 3500000ull * 2; T < end;)   /* the game runs a little */
+        step();
+    dump_screen();
+    with_int = 0;
+    return ok;
+}
+
+/* ---- The ZXDB Loader's screens (apps/zxdb), the modem played here ------ */
+
+/* The app runs on the real ROM and menu; link_request and link_receive are
+ * answered at once, as the modem would answer: zxdb S and E from API
+ * replies saved by host/tools/zxdbtest.py (build/zxdbjson), through the
+ * same record builders as the firmware (components/zxdb); tape L with a
+ * made-up tape. Keys come from a script; SHOT prints the screen as text.
+ *
+ *   turbotest --zxdb "t:dizzy ENTER SHOT 6 ENTER SHOT ..."
+ *   t:TEXT types it (_ = space), ENTER, C1 (CAPS+1), 6, 7, N, M, SHOT, a
+ *   single letter or digit; the run ends at the script's end, when the app
+ *   asks to play (tape P: then LOAD "" must start) or returns to the menu. */
+
+static void type_keys(const int (*keys)[2], int n);
+
+#define API_LINK_RECEIVE 32826
+#define API_LINK_HEADER  32786
+
+static uint8_t zx_reply[4096];
+static size_t zx_reply_len;
+static int zx_reply_type = -1, zx_played, zx_loading;
+static uint16_t zx_status;
+
+static void zx_error(int code, const char *text)
+{
+    zx_reply[0] = (uint8_t)code;
+    zx_reply_len = 1 + strlen(text);
+    memcpy(zx_reply + 1, text, zx_reply_len - 1);
+    zx_reply_type = 1;
+}
+
+/* A file in dir whose name starts with pre and ends with end, into out. */
+static int find_entry(const char *dir, const char *pre, const char *end, char *out, size_t cap)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    int found = 0;
+
+    if (!d)
+        return 0;
+    while (!found && (e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name), ne = strlen(end);
+        if (!strncmp(e->d_name, pre, strlen(pre)) && n >= ne && !strcmp(e->d_name + n - ne, end)) {
+            snprintf(out, cap, "%s", e->d_name);
+            found = 1;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+/* The modem hears a request. */
+static void zx_request(const char *dir, const uint8_t *r, size_t n)
+{
+    static char json[1 << 20];
+    char path[700], text[80];
+    long len;
+
+    zx_status = 200;
+    if (n >= 4 && r[0] == 0x06 && r[1] == 'S') {
+        size_t k = 0;
+        for (size_t i = 3; i < n && r[i] && k < sizeof text - 1; i++)
+            text[k++] = r[i] == ' ' ? '_' : (char)r[i];
+        text[k] = 0;
+        printf("  > zxdb S page %u \"%s\"\n", r[2], text);
+        snprintf(path, sizeof path, "%s/zxdbjson/search-%s-%u.json", dir, text, r[2]);
+        len = read_file(path, (uint8_t *)json, sizeof json);
+        if (len <= 0) {
+            zx_error(3, "No saved reply (test)");
+            return;
+        }
+        zx_reply_len = zxdb_search_records(json, (size_t)len, r[2], zx_reply, sizeof zx_reply);
+        zx_reply_type = zx_reply_len ? 9 : 1;
+        if (!zx_reply_len)
+            zx_error(8, "Bad reply from ZXDB");
+    } else if (n >= 5 && r[0] == 0x06 && r[1] == 'E') {
+        unsigned id = r[2] | r[3] << 8 | (unsigned)r[4] << 16;
+        printf("  > zxdb E %u\n", id);
+        snprintf(path, sizeof path, "%s/zxdbjson/e%07u.json", dir, id);
+        len = read_file(path, (uint8_t *)json, sizeof json);
+        if (len <= 0) {
+            zx_error(9, "Not in ZXDB");
+            return;
+        }
+        zx_reply_len = zxdb_entry_record(json, (size_t)len, zx_reply, 3072);
+        zx_reply_type = zx_reply_len ? 10 : 1;
+        if (!zx_reply_len)
+            zx_error(8, "Bad reply from ZXDB");
+    } else if (n >= 3 && r[0] == 0x05 && r[1] == 'L') {
+        const char *url = (const char *)r + 2, *name = strrchr(url, '/');
+        printf("  > tape L %.*s\n", (int)strnlen(url, n - 2), url);
+        name = name ? name + 1 : url;
+        if (strstr(name, ".z80") || strstr(name, ".Z80") || strstr(name, ".sna") ||
+            strstr(name, ".SNA")) {
+            /* a snapshot: the survey's zip (build/zxdbsurvey/s<id>-NAME)
+             * gives the id, build/snaps/<id>-* the file unpacked */
+            char sub[700], want[200], found[300], msg[64];
+            path[0] = 0;
+            snprintf(sub, sizeof sub, "%s/zxdbsurvey", dir);
+            snprintf(want, sizeof want, "-%.150s", name);
+            if (find_entry(sub, "s", want, found, sizeof found)) {
+                char idp[16];
+                snprintf(idp, sizeof idp, "%.7s-", found + 1);
+                snprintf(sub, sizeof sub, "%s/snaps", dir);
+                if (find_entry(sub, idp, "", found, sizeof found))
+                    snprintf(path, sizeof path, "%.300s/%.300s", sub, found);
+            }
+            if (!path[0]) {
+                zx_error(3, "No saved snapshot (test)");
+                return;
+            }
+            if (snap_prepare(dir, path, msg, sizeof msg) != 1) {
+                zx_error(12, msg);
+                return;
+            }
+            printf("  > snapshot %s: stub at %04X, tail %04X\n", path, zs.plan.e_start,
+                   zs.plan.t_start);
+            zx_reply[0] = 3;                /* a snapshot, 2 blocks, 1:12 */
+            zx_reply[1] = 2, zx_reply[2] = 0;
+            zx_reply[3] = 72, zx_reply[4] = 0;
+            zx_reply[5] = 0;
+            zx_reply_len = 6 + strnlen(name, 32);
+            memcpy(zx_reply + 6, name, zx_reply_len - 6);
+            zx_reply_type = 8;
+            return;
+        }
+        zx_reply[0] = 2;                    /* tzx, 4 blocks, 3:49, no stops */
+        zx_reply[1] = 4, zx_reply[2] = 0;
+        zx_reply[3] = 229, zx_reply[4] = 0;
+        zx_reply[5] = 0;
+        zx_reply_len = 6 + strnlen(name, 32);
+        memcpy(zx_reply + 6, name, zx_reply_len - 6);
+        zx_reply_type = 8;
+    } else if (n >= 2 && r[0] == 0x05 && r[1] == 'S' && zs.ready) {
+        printf("  > tape S: the stub, %u bytes for %04X\n", (unsigned)zs.stub_n, zs.plan.e_start);
+        zx_reply[0] = (uint8_t)zs.plan.e_start;
+        zx_reply[1] = (uint8_t)(zs.plan.e_start >> 8);
+        memcpy(zx_reply + 2, zs.stub, zs.stub_n);
+        zx_reply_len = 2 + zs.stub_n;
+        zx_reply_type = 11;
+    } else if (n >= 2 && r[0] == 0x05 && r[1] == 'P') {
+        printf("  > tape P\n");
+        zx_played = 1;
+        zx_reply_type = -1;
+    } else {
+        printf("  > ?? %u bytes: %02X %02X\n", (unsigned)n, r[0], n > 1 ? r[1] : 0);
+        zx_error(7, "Unknown request");
+    }
+}
+
+/* The screen as text: each cell against the ROM font, either way round
+ * (other glyphs '#'); a '*' after a row that has a highlighted cell (a
+ * paper that isn't black). */
+static void zx_shot(const char *label)
+{
+    printf("  --- %s\n", label);
+    for (int r = 0; r < 24; r++) {
+        char line[33];
+        int hl = 0, last = -1;
+        for (int c = 0; c < 32; c++) {
+            uint8_t cell[8], attr = mem[0x5800 + r * 32 + c];
+            int ch = '#';
+            for (int l = 0; l < 8; l++)
+                cell[l] = mem[0x4000 | ((r & 0x18) << 8) | ((r & 7) << 5) | c | (l << 8)];
+            for (int g = 32; g < 128 && ch == '#'; g++) {
+                const uint8_t *f = mem + 0x3D00 + (g - 32) * 8;
+                int same = 1, inv = 1;
+                for (int l = 0; l < 8; l++) {
+                    same &= cell[l] == f[l];
+                    inv &= cell[l] == (uint8_t)~f[l];
+                }
+                if (same || inv)
+                    ch = g;
+            }
+            line[c] = (char)ch;
+            if (ch != ' ')
+                last = c;
+            if (attr & 0x38)
+                hl = 1;
+        }
+        line[last + 1] = 0;
+        printf("  %2d|%s%s\n", r, line, hl && r ? "   *" : "");
+    }
+}
+
+static int zx_key(const char *t)
+{
+    static const char *rows[8] = { "\001ZXCV", "ASDFG", "QWERT", "12345", "09876", "POIUY",
+                                   "\rLKJH", " \002MNB" };
+    int up = toupper((unsigned char)*t);
+    for (int r = 0; r < 8; r++)
+        for (int b = 0; b < 5; b++)
+            if (rows[r][b] == up)
+                return r * 8 + b;
+    return -1;
+}
+
+static const char *zx_dir;
+
+/* Every step: link_request and link_receive answered at once. */
+static uint16_t zx_hook(uint16_t pc)
+{
+    static int watch = -2;
+    if (watch == -2)
+        watch = getenv("ZX_WATCH") ? (int)strtol(getenv("ZX_WATCH"), NULL, 16) : -1;
+    if (pc == watch)                        /* ZX_WATCH=hex: registers there */
+        fprintf(stderr, "  @%04X %.2f s: A %02X BC %04X HL %04X LAST_K %02X FLAGS %02X MODE %02X\n",
+                pc, (double)T / 3500000, cpu.a, cpu.bc, cpu.hl, mem[23560], mem[23611], mem[23617]);
+    if (zx_played && pc == 0x12B4)          /* start_load reached the ROM */
+        zx_loading = 1;
+    snap_watch(pc);
+    if (pc == API_LINK_REQUEST) {
+        zx_request(zx_dir, mem + cpu.hl, cpu.bc);
+        pins = z80_prefetch(&cpu, pop16());
+        return cpu.pc;
+    }
+    if (pc == API_LINK_RECEIVE) {
+        if (zx_reply_type < 0 || zx_reply_len > cpu.de) {
+            cpu.a = zx_reply_type < 0 ? 2 : 3;   /* SPACE / too long */
+            cpu.f &= (uint8_t)~Z80_CF;
+        } else {
+            uint8_t h[10] = { (uint8_t)zx_reply_type, 1, (uint8_t)zx_reply_len,
+                              (uint8_t)(zx_reply_len >> 8), (uint8_t)zx_reply_len,
+                              (uint8_t)(zx_reply_len >> 8), 0, 1, (uint8_t)zx_status,
+                              (uint8_t)(zx_status >> 8) };
+            memcpy(mem + API_LINK_HEADER, h, sizeof h);
+            memcpy(mem + cpu.ix, zx_reply, zx_reply_len);
+            cpu.a = (uint8_t)zx_reply_type;
+            cpu.bc = (uint16_t)zx_reply_len;
+            cpu.f |= Z80_CF;
+        }
+        zx_reply_type = -1;
+        pins = z80_prefetch(&cpu, pop16());
+        return cpu.pc;
+    }
+    return pc;
+}
+
+static int run_zxdb(const char *dir, const char *rom, const char *script)
+{
+    char path[600], tok[128];
+    const char *s = script;
+    uint16_t pc = 0;
+    int ok = 1;
+
+    memset(mem, 0, sizeof mem);
+    if (read_file(rom, mem, 16384) != 16384)
+        die("no 48K ROM at %s (--rom)", rom);
+    with_int = 1;
+    frame_phase = 0;
+    T = 0;
+    n_edges = edge_i = 0;
+    level = 0;
+    pins = z80_init(&cpu);
+    while (T < 150ull * FRAME_T)
+        tick();
+    snprintf(path, sizeof path, "%s/zxmenu.tap", dir);
+    load_tap_code(path);
+    snprintf(path, sizeof path, "%s/zxdb.bin", dir);
+    if (read_file(path, mem + 0xA000, 0xFF58 - 0xA000) <= 0)
+        die("no %s", path);
+    mem[0xFFF0] = 0x18;                     /* the app returns here: JR $ */
+    mem[0xFFF1] = 0xFE;
+    cpu.sp = 0x7F00;
+    cpu.sp -= 2;
+    mem[cpu.sp] = 0xF0;
+    mem[cpu.sp + 1] = 0xFF;
+    zx_dir = dir;
+    step_hook = zx_hook;
+    mem[23611] |= 0x08;                     /* FLAGS: L mode, as after RUN */
+    pins = z80_prefetch(&cpu, 0xA000);
+
+    for (;;) {
+        int keys[2][2] = { { -1, -1 }, { -1, -1 } }, nk = 0, n = 0;
+        uint64_t settle = T + 40 * FRAME_T;
+        /* run until the app has settled (requests answered at once) */
+        while (T < settle || (zs.asks && !zs.done && T < zs.start + 3500000ull * 300)) {
+            pc = step();
+            if (pc == 0xFFF0) {
+                printf("  (back in the menu)\n");
+                return ok;
+            }
+            if (zs.done) {
+                printf("  (the snapshot's game started) ");
+                ok = snap_check();
+                for (uint64_t end = T + 3500000ull * 2; T < end;)
+                    step();
+                zx_shot("the game");
+                dump_screen();
+                return ok;
+            }
+            if (zx_loading) {
+                printf("  (LOAD \"\" started by the ROM)\n");
+                zx_shot("after start_load");
+                return ok;
+            }
+        }
+        if (zx_played) {
+            printf("  PLAY asked, but LOAD \"\" didn't start\n");
+            return 0;
+        }
+        while (*s == ' ')
+            s++;
+        if (!*s) {
+            printf("  (end: PC %04X, SP %04X)\n", pc, cpu.sp);
+            zx_shot("end");
+            return ok;
+        }
+        while (*s && *s != ' ' && n < (int)sizeof tok - 1)
+            tok[n++] = *s++;
+        tok[n] = 0;
+        if (!strcmp(tok, "SHOT")) {
+            zx_shot("shot");
+            continue;
+        }
+        if (!strncmp(tok, "t:", 2)) {
+            for (const char *c = tok + 2; *c; c++) {
+                static const char sym[] = "/V.M:Z-J_0";   /* SYMBOL SHIFT + key */
+                const char *y = *c != '_' ? strchr(sym, *c) : NULL;
+                int k[1][2] = { { *c == '_' ? 7 * 8 : zx_key(c), -1 } };
+                if (y && (y - sym) % 2 == 0)
+                    k[0][0] = 7 * 8 + 1, k[0][1] = zx_key(y + 1);
+                if (k[0][0] < 0)
+                    die("no key for '%c'", *c);
+                type_keys((const int (*)[2])k, 1);
+            }
+            continue;
+        }
+        if (!strcmp(tok, "ENTER"))
+            keys[0][0] = 6 * 8, nk = 1;
+        else if (tok[0] == 'C' && tok[1] >= '0' && tok[1] <= '9' && !tok[2])
+            keys[0][0] = 0, keys[0][1] = zx_key(tok + 1), nk = 1;   /* CAPS+n */
+        else if (!tok[1] && zx_key(tok) >= 0)
+            keys[0][0] = zx_key(tok), nk = 1;
+        else
+            die("unknown script word %s", tok);
+        type_keys((const int (*)[2])keys, nk);
+    }
+}
+
 /* ---- A tape image through the TZX player (the tape service, ZXDB) ------ */
 
 /* Edges for a whole .tzx/.tap from t, as the modem plays it; at a "stop the
@@ -1331,7 +1619,8 @@ int main(int argc, char **argv)
     const char *dir = "build", *out = NULL, *rom = NULL;
     char rom_buf[512];
     int app_rounds = 0, link_mode = 0, boot_mode = 0, request_mode = 0;
-    const char *tape_path = NULL, *zxdb_script = NULL;
+    const char *tape_path = NULL, *zxdb_script = NULL, *snap_path = NULL;
+    int snap_damage = 0;
     double tape_extra = 5;
     double app_stretch = 1.0;
     double speeds[16] = { 1, 2, 3, 4, 5, 6, 7, 8 };
@@ -1345,6 +1634,10 @@ int main(int argc, char **argv)
             app_rounds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--link"))
             link_mode = 1;
+        else if (!strcmp(argv[i], "--snap") && i + 1 < argc)
+            snap_path = argv[++i];
+        else if (!strcmp(argv[i], "--damage"))
+            snap_damage = 1;
         else if (!strcmp(argv[i], "--request"))
             request_mode = 1;
         else if (!strcmp(argv[i], "--boot"))
@@ -1374,7 +1667,7 @@ int main(int argc, char **argv)
                     s++;
             }
         } else
-            die("usage: turbotest [--build DIR] [--write FILE] [--speeds 1,2,3] [--app ROUNDS] [--link] [--boot] [--request] [--zxdb SCRIPT] [--tape FILE [--extra S] [--dump F.scr]] [--rom 48.rom]");
+            die("usage: turbotest [--build DIR] [--write FILE] [--speeds 1,2,3] [--app ROUNDS] [--link] [--boot] [--request] [--snap FILE [--damage]] [--zxdb SCRIPT] [--tape FILE [--extra S] [--dump F.scr]] [--rom 48.rom]");
     }
     if (!rom) {
         const char *la = getenv("LOCALAPPDATA");
@@ -1385,6 +1678,10 @@ int main(int argc, char **argv)
         return run_link(dir, rom) ? 0 : 1;
     if (boot_mode)
         return run_boot(dir, rom) ? 0 : 1;
+    if (snap_path) {
+        int r = run_snap(dir, rom, snap_path, snap_damage);
+        return r == 1 ? 0 : r == 2 ? 2 : 1;
+    }
     if (request_mode)
         return run_request(dir, rom) ? 0 : 1;
     if (zxdb_script)

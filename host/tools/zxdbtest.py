@@ -8,13 +8,18 @@ modem does (components/zxdb's address), then every result's entry, saves
 the JSON in build/zxdbjson/, runs host zxdbdump on it, and checks the
 records against Python's own reading of the same JSON: ids, years,
 availability, title and publisher (ASCII, cut as the modem cuts them), and
-the tape files (.tap/.tzx, zipped or not; none for a denied title; never
-from the "denied" folder). Exit 1 on a difference.
+the files (tapes .tap/.tzx, then snapshots .z80/.sna, zipped or not; none
+for a denied title; never from the "denied" folder). Exit 1 on a difference.
 
 Why: the modem's walker sees the JSON as text; Python's json module is the
 reference reading of the same bytes.
+
+It talks to api.zxinfo.dk only (never the file host), through polite.py:
+one request a second, and the run stops at the first refusal. Entries
+already saved are reused.
 """
 import json
+import polite
 import os
 import subprocess
 import sys
@@ -39,9 +44,7 @@ def ascii_ok(model, ref):
 
 
 def fetch(url, path):
-    r = subprocess.run(['curl', '-s', '-m', '60', '-A', 'zx-modem-zxdbtest', '-o', path,
-                        '-w', '%{http_code}', url], capture_output=True, text=True, check=False)
-    return r.stdout.strip()
+    return str(polite.get(url, path)[0])
 
 
 def dump(exe, *args):
@@ -103,13 +106,15 @@ def main(argv):
                 rc, el = dump(exe, 'entry', epath)
                 want = []
                 if avail(e.get('availability')) != 1:
-                    for r in e.get('releases') or []:
-                        for x in r.get('files') or []:
-                            p = x['path']
-                            if p.lower().endswith(('.tap.zip', '.tzx.zip', '.tap', '.tzx')) \
-                                    and p.startswith('/') and not p.startswith('/denied/') \
-                                    and len(p) <= 160:
-                                want.append(p)
+                    for kinds in (('.tap.zip', '.tzx.zip', '.tap', '.tzx'),   # tapes,
+                                  ('.z80.zip', '.sna.zip', '.z80', '.sna')):  # then snapshots
+                        for r in e.get('releases') or []:
+                            for x in r.get('files') or []:
+                                p = x['path']
+                                if p.lower().endswith(kinds) \
+                                        and p.startswith('/') and not p.startswith('/denied/') \
+                                        and len(p) <= 160:
+                                    want.append(p)
                 want = want[:12]
                 got = [x.split('|')[-1] for x in el[2:]]
                 checked += 1
@@ -120,4 +125,4 @@ def main(argv):
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv))
+    sys.exit(polite.run(lambda: main(sys.argv)))

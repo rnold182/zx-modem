@@ -157,7 +157,8 @@ An app that needs its own modem-side code gets a service number from the
 | 8 | tape: a tape image is ready | tape `L` |
 | 9 | zxdb list: a page of search results | zxdb `S` |
 | 10 | zxdb entry: one title and its tape files | zxdb `E` |
-| 11-63 | reserved for this document | |
+| 11 | snap: a snapshot's loader stub | tape `S` |
+| 12-63 | reserved for this document | |
 | 64-127 | defined by the service that sends them | |
 | 128-255 | reserved | |
 
@@ -404,8 +405,39 @@ comes from (the ZXDB Loader gets it from ZXDB).
 
 | Cmd | Arguments | Reply |
 |---|---|---|
-| `L` | `url  ` | fetch a `.tap` or `.tzx`, or a `.zip` holding one (the first `.tzx`/`.tap` in it), and check that every block can be played. `tape` (type 8): `[format:1 1 tap, 2 tzx][blocks:2][seconds:2][stops:1] name` (the file's name, up to 32 characters); or `error` |
+| `L` | `url  ` | fetch a `.tap` or `.tzx`, or a `.zip` holding one (the first `.tzx`/`.tap` in it), and check that every block can be played (a snapshot: below). `tape` (type 8): `[format:1 1 tap, 2 tzx][blocks:2][seconds:2][stops:1] name` (the file's name, up to 32 characters); or `error` |
 | `P` | none | play the tape fetched by `L` from the start. **No reply:** the tape itself starts ~1 s after the request; the client starts `LOAD ""` meanwhile (the ROM waits for it) |
+| `S` | none | after `L` fetched a snapshot: its loader stub. `snap` (type 11): `[E:2]` then the stub's code, to be moved to address `E` and run there (with interrupts off); or `error` |
+| `M` | none | the stub asks for the memory. **No reply:** two blocks with flag `0x92` follow ~0.2 s later at the fast replies' timing (§2.1): `0x4000` up to `E`, then from the stub's end up to `0xFFFF` (either may be empty) |
+
+**Snapshots** (firmware 0.13, ZXDB Loader Z5): `L` also takes a 48K
+`.z80` (versions 1-3) or `.sna`, zipped or not; `format` is 3, `blocks`
+2, `stops` 0, and `seconds` how long `M`'s blocks play (about 70 for
+48 KB). A snapshot can't be played as a tape: the machine's state (every
+register, the interrupt mode, the border) has to be set as it was. So the
+modem reads it into a 48K RAM image and plans (`components/snap`):
+
+- **E**, where the stub runs: the longest run of one byte value at
+  `0x8000` or above (below, the ULA slows code down while it draws the
+  screen, and the fast loader's timing has only ~11% to spare), outside T.
+  The stub (`zx/snap/stub.asm`, 404 bytes with its stack) is relocated
+  there, its record filled in with the block addresses and the registers.
+- **T**, the 36 bytes just below the game's stack pointer: free memory,
+  which the game's next interrupt would overwrite anyway. The blocks carry
+  the tail code there.
+
+The client (`apps/zxdb`) moves the stub to E with a jumper in the printer
+buffer (it may land on the client's own code) and jumps to it. The stub
+sends `M` itself (flag `0x80`, the short request pilot), loads the two
+blocks with the fast loader (`zx/lib/turbo.asm`, timing assembled in,
+interrupts kept off). After a block that doesn't load it turns the border
+red, waits until the modem has finished playing (0.3 s without an edge: the
+modem doesn't listen while it plays) and sends `M` again. Then it sets I, the interrupt mode, the border,
+the second register set, IX and IY, and jumps to T, which fills E with its
+value again, sets R, BC, DE, HL, SP and AF, enables interrupts if the game
+had them, and returns into the game. A snapshot without a run long enough
+is refused at `L` (`No room for the loader`); 128K snapshots are refused
+too. Without the `tapes` partition snapshots aren't taken.
 
 - **Size:** up to 512 KB downloaded (a zip, or the image itself) and 512 KB
   unzipped, in the modem's 1 MB `tapes` flash partition (firmware 0.12:
@@ -427,10 +459,11 @@ comes from (the ZXDB Loader gets it from ZXDB).
 | Code | Message | When |
 |---|---|---|
 | 1-7 | as the http service (§6.4) | the fetch failed |
-| 8 | `Not a tape`, `Not a zip file`, `No .tap or .tzx in the zip`, `Server says HTTP 404` ... | not a tape image (header `http_status`: the server's status) |
+| 8 | `Not a tape`, `Not a zip file`, `No tape or snapshot in the zip`, `Server says HTTP 404` ... | not a tape image (header `http_status`: the server's status) |
 | 9 | `Tape too big (N KB)`, `File too big`, `Out of memory` | more than the modem's memory holds |
 | 10 | `TZX block 19 not supported` | a block this player can't play |
-| 11 | `No tape loaded` | `P` before a good `L` |
+| 11 | `No tape loaded`, `No snapshot loaded` | `P` or `S` before a good `L` |
+| 12 | `128K snapshot`, `Bad .z80 file`, `No room for the loader` ... | a snapshot this modem can't load |
 
 ### 6.6 ZXDB (0x06)
 
@@ -443,7 +476,7 @@ sends the Spectrum only the fields it shows, a few hundred bytes. Text is
 | Cmd | Arguments | Reply |
 |---|---|---|
 | `S` | `[page:1] text  ` | search software for a 16K or 48K machine (1-63 characters; `page` 0 = the first ten results). `zxdb list` (type 9), or `error` |
-| `E` | `[id:3]` | one title and its tape files. `zxdb entry` (type 10), or `error` |
+| `E` | `[id:3]` | one title and its files. `zxdb entry` (type 10), or `error` |
 
 **`zxdb list` (type 9):** `[total:2][page:1][count:1]`, then `count` (0-10)
 titles, each `[id:3][year:2][avail:1][tlen:1] title [plen:1] publisher`.
@@ -451,7 +484,8 @@ titles, each `[id:3][year:2][avail:1][tlen:1] title [plen:1] publisher`.
 
 **`zxdb entry` (type 10):** a title as above, then `[mlen:1] machine`
 (`48K`, `16K/48K`, ...) `[glen:1] genre [files:1]`, then `files` (0-12)
-tape files, each `[format:1 1 tap, 2 tzx][size:3][year:2][plen:1]
+files, tapes first, then snapshots, each `[format:1 1 tap, 2 tzx, 3 z80,
+4 sna][size:3][year:2][plen:1]
 publisher [clen:1] comment [pathlen:1] path`. `year` and `publisher` are
 those of the file's release (a re-release may differ from the original).
 The path is on `https://spectrumcomputing.co.uk` (prefix it and give it
@@ -464,7 +498,9 @@ to tape `L`, §6.5).
 - **Denied titles list no files.** A title whose rights holders refused
   distribution is shown, marked, but never offered for loading; files from
   ZXDB's `denied` folder are never listed either.
-- **Only tape images** are listed: `.tap` and `.tzx`, zipped or not.
+- **Only loadable files** are listed: tapes (`.tap`, `.tzx`) and, from
+  firmware 0.13, snapshots (`.z80`, `.sna`), zipped or not. Whether a
+  snapshot is for a 48K shows only when tape `L` reads it.
 - **Memory:** the JSON goes into the download half of the `tapes` flash
   partition (§6.5), so a search doesn't disturb a tape already loaded.
   Without that partition it goes into RAM, and a long reply may be cut

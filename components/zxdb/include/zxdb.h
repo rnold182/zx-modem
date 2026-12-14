@@ -11,7 +11,8 @@
  * Search record list:   [total:2][page:1][count:1] then per entry
  *   [id:3][year:2][avail:1][tlen:1][title][plen:1][publisher]
  * Entry:                [id:3][year:2][avail:1][tlen:1][title][plen:1][publisher]
- *   [mlen:1][machine][glen:1][genre][files:1] then per tape file
+ *   [mlen:1][machine][glen:1][genre][files:1] then per file (tapes first,
+ *   then snapshots: format 1 tap, 2 tzx, 3 z80, 4 sna)
  *   [format:1][size:3][year:2][plen:1][publisher][clen:1][comment][pathlen:1][path]
  * avail: ZXDB_* below. year 0 = unknown. A denied entry lists no files.
  */
@@ -34,7 +35,7 @@ enum {
     ZXDB_OTHER = 4,         /* anything else */
 };
 
-enum { ZXDB_TAP = 1, ZXDB_TZX = 2 };
+enum { ZXDB_TAP = 1, ZXDB_TZX = 2, ZXDB_Z80 = 3, ZXDB_SNA = 4 };
 
 #define ZXDB_PAGE      10   /* results per search page */
 #define ZXDB_TITLE_MAX 40

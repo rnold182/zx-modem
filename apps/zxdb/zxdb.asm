@@ -13,6 +13,12 @@
 ; Typing an address instead of a search (/path on spectrumcomputing.co.uk,
 ; or http...) loads that tape directly.
 ;
+; Snapshots (.z80, .sna, 48K only; Z5): the modem reads one into a RAM image
+; and plans where a loader stub can run (components/snap). ENTER asks for
+; the stub (S), moves it there with a jumper in the printer buffer and runs
+; it: the stub asks for the memory itself (M), loads it at four times the
+; ROM's speed and starts the game (zx/snap/stub.asm).
+;
 ; Memory: the reply of each request lands in RX; a results page is copied
 ; to LIST (the menu's spare area) and a title to ENTRY, so going back from
 ; the details to the list, or from a tape to the details, needs no request.
@@ -29,6 +35,8 @@ RESP_ERROR	equ	1
 RESP_TAPE	equ	8
 RESP_ZXDB_LIST	equ	9
 RESP_ZXDB_ENTRY	equ	10
+RESP_SNAP	equ	11
+FMT_SNAP	equ	3		; the L reply's format: a snapshot
 URL_MAX		equ	63		; what edit_line takes
 PATH_MAX	equ	160		; a ZXDB file path
 FILES_MAX	equ	12		; files in a title, at most
@@ -783,12 +791,17 @@ draw_file:
 	ld	c,A_BODY
 	call	row_start
 	ld	hl,(cur_rec)
-	ld	a,(hl)
-	ld	hl,s_ftzx
-	cp	2
-	jr	z,.kind
-	ld	hl,s_ftap
-.kind:
+	ld	a,(hl)			; 1 tap, 2 tzx, 3 z80, 4 sna
+	dec	a
+	and	3
+	ld	e,a
+	add	a,a
+	add	a,a
+	add	a,e			; * 5
+	ld	e,a
+	ld	d,0
+	ld	hl,s_fmts
+	add	hl,de
 	call	scr_print
 	ld	hl,(cur_rec)
 	ld	de,4
@@ -936,8 +949,11 @@ offer_tape:
 	jr	.key
 
 ; Ask the modem to play the tape (no reply: the tape follows in ~1 s), then
-; LOAD "" as if typed.
+; LOAD "" as if typed. A snapshot goes its own way (snap_go).
 play:
+	ld	a,(tape_fmt)
+	cp	FMT_SNAP
+	jp	z,snap_go
 	ld	hl,req_play
 	ld	bc,2
 	call	link_request
@@ -1045,6 +1061,53 @@ finish:
 FINISH_LEN	equ	$ - finish
 	ASSERT	FINISH_LEN <= 256
 
+; snap_go: ask for the loader stub (S: [E:2] code), move it to E with the
+; jumper and run it; it loads the snapshot and never comes back. E may be
+; anywhere from 0x8000 up, this app and its stack included: the jumper runs
+; in the printer buffer, uses no stack, and copies either way round (E and
+; RX may overlap). An error goes back to the offer.
+snap_go:
+	ld	hl,req_snap
+	ld	bc,2
+	ld	e,RESP_SNAP
+	call	ask
+	jp	nc,offer_tape
+	dec	bc			; the stub's length
+	dec	bc
+	di
+	push	bc
+	ld	hl,jumper
+	ld	de,PRBUFF
+	ld	bc,JUMPER_LEN
+	ldir
+	pop	bc
+	ld	hl,RX+2
+	ld	de,(RX)
+	ld	ix,(RX)
+	jp	PRBUFF
+
+jumper:
+	DISP	PRBUFF
+	ld	a,e			; DE < HL: forwards
+	sub	l
+	ld	a,d
+	sbc	a,h
+	jr	c,.forward
+	add	hl,bc			; else from the ends, backwards
+	dec	hl
+	ex	de,hl
+	add	hl,bc
+	dec	hl
+	ex	de,hl
+	lddr
+	jp	(ix)
+.forward:
+	ldir
+	jp	(ix)
+	ENT
+JUMPER_LEN	equ	$ - jumper
+	ASSERT	JUMPER_LEN <= 0x40	; (snap.h SNAP_JUMPER_END)
+
 ; load_tape: send L with the address at HL (a /path gets spectrumcomputing's
 ; host in front), show the reply from ROW_INFO. Carry = a tape is ready;
 ; otherwise the error is shown at err_row.
@@ -1109,15 +1172,23 @@ load_tape:
 	ld	(scr_attr),a
 	ld	hl,s_tap
 	ld	a,(RX)
+	ld	(tape_fmt),a
 	cp	2
-	jr	nz,.kind
+	jr	nz,.snap
 	ld	hl,s_tzx
+.snap:
+	cp	FMT_SNAP
+	jr	nz,.kind
+	ld	hl,s_snap
+	call	scr_print
+	jr	.time
 .kind:
 	call	scr_print
 	ld	hl,(RX+1)		; blocks
 	call	print_num
 	ld	hl,s_blocks
 	call	scr_print
+.time:
 	ld	hl,(RX+3)		; seconds -> m:ss
 	ld	de,60
 	call	divide			; HL = minutes, A = seconds
@@ -1385,13 +1456,13 @@ s_keys_det:	db	"6/7 file  ENTER load  CAPS+1",0
 s_keys_back:	db	"CAPS+1 back",0
 s_searching:	db	"Searching ZXDB...",0
 s_opening:	db	"Fetching the details...",0
-s_fetching:	db	"Fetching the tape...",0
+s_fetching:	db	"Fetching the file...",0
 s_nomatch:	db	"No matches.",0
 s_bad:		db	"Bad reply from the modem",0
 s_link_err:	db	"No reply from the modem",0
 s_den1:		db	"Distribution denied: the rights",0
 s_den2:		db	"holders don't allow downloads.",0
-s_nofiles:	db	"No tape files in ZXDB.",0
+s_nofiles:	db	"No tape or snapshot files.",0
 s_l_mia:	db	"Missing: no copy known",0
 s_l_never:	db	"Never released",0
 s_t_denied:	db	"DENIED",0
@@ -1401,8 +1472,8 @@ s_colon:	db	": ",0
 s_of:		db	" of ",0
 s_comma:	db	", ",0
 s_http:		db	"http",0
-s_ftzx:		db	"TZX ",0
-s_ftap:		db	"TAP ",0
+s_fmts:		db	"TAP ",0,"TZX ",0,"Z80 ",0,"SNA ",0
+s_snap:		db	"48K snapshot, ",0
 s_tap:		db	"TAP, ",0
 s_tzx:		db	"TZX, ",0
 s_blocks:	db	" blocks, ",0
@@ -1411,6 +1482,8 @@ s_stops2:	db	"PLAY on the modem to go on.",0
 s_host:		db	"https://spectrumcomputing.co.uk",0
 
 req_play:	db	SVC_TAPE,'P'
+req_snap:	db	SVC_TAPE,'S'
+tape_fmt:	db	0
 req:		ds	2+31+PATH_MAX+1	; a request: the longest is L with a path
 field:		ds	URL_MAX+1
 path_buf:	ds	PATH_MAX+1

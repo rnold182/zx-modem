@@ -39,9 +39,26 @@ TB_ERR_DATA	equ	4	; a pulse too long or short, wrong flag or checksum
 TB_ERR_BREAK	equ	2	; SPACE
 TB_ERR_NONE	equ	5	; no pilot heard
 
+; The parameters' values as assembled: the ROM's. The snapshot stub
+; (zx/snap/stub.asm) has no room for turbo_setup: it does DEFINE TB_STUB and
+; sets all the TB_V_* values itself (and keeps interrupts off).
+	IFNDEF TB_STUB
+TB_V_DELAY	equ	0x16
+TB_V_PILOT_LO	equ	0x9C
+TB_V_PILOT_MIN	equ	0xC6
+TB_V_PAIRS	equ	0
+TB_V_SYNC_LO	equ	0xC9
+TB_V_SYNC_MAX	equ	0xD4
+TB_V_BIT_LO	equ	0xB0
+TB_V_BYTE_LO	equ	0xB2
+TB_V_BIT_THR	equ	0xCB
+TB_V_LIMIT	equ	0
+	ENDIF
+
 TB_WAIT		equ	1400	; edge tries while waiting for the pilot (~4 s)
 TB_BORDCR	equ	23624	; system variable BORDCR: border colour * 8
 
+	IFNDEF TB_STUB
 turbo_setup:
 	ld	a,(hl)
 	ld	(tb_p_delay+1),a
@@ -71,6 +88,7 @@ turbo_setup:
 	ld	a,(hl)
 	ld	(tb_p_bit_thr+1),a
 	ret
+	ENDIF
 
 turbo_load:
 	scf				; as LD-BYTES: carry = LOAD, and Z clear
@@ -105,27 +123,27 @@ tb_start:					; wait for an edge, then the pilot
 	call	tb_edge1
 	jr	nc,tb_start
 tb_p_pairs:
-	ld	h,0			; (TB_PAIRS)
+	ld	h,TB_V_PAIRS		; (TB_PAIRS)
 tb_leader:
 tb_p_pilot_lo:
-	ld	b,0x9C			; (TB_PILOT_LO)
+	ld	b,TB_V_PILOT_LO		; (TB_PILOT_LO)
 	call	tb_edge2
 	jr	nc,tb_start
 tb_p_pilot_min:
-	ld	a,0xC6			; (TB_PILOT_MIN)
+	ld	a,TB_V_PILOT_MIN	; (TB_PILOT_MIN)
 	cp	b
 	jr	nc,tb_start		; too short for a pilot pair
 	inc	h
 	jr	nz,tb_leader
 tb_sync:
 tb_p_sync_lo:
-	ld	b,0xC9			; (TB_SYNC_LO)
+	ld	b,TB_V_SYNC_LO		; (TB_SYNC_LO)
 	call	tb_edge1
 	jr	nc,tb_start
 tb_at_sync:
 	ld	a,b
 tb_p_sync_max:
-	cp	0xD4			; (TB_SYNC_MAX)
+	cp	TB_V_SYNC_MAX		; (TB_SYNC_MAX)
 	jr	nc,tb_sync		; still the pilot
 	ld	a,TB_ERR_DATA		; from here on, a failure is a data error
 	ld	(tb_err),a
@@ -136,7 +154,7 @@ tb_p_sync_max:
 	ld	c,a
 	ld	h,0			; H: the checksum
 tb_p_bit_lo:
-	ld	b,0xB0			; (TB_BIT_LO)
+	ld	b,TB_V_BIT_LO		; (TB_BIT_LO)
 	jr	tb_marker
 tb_loop:					; a byte is in L
 	ex	af,af'
@@ -156,18 +174,18 @@ tb_dec:
 	dec	de
 	ex	af,af'
 tb_p_byte_lo:
-	ld	b,0xB2			; (TB_BYTE_LO)
+	ld	b,TB_V_BYTE_LO		; (TB_BYTE_LO)
 tb_marker:
 	ld	l,1			; the 1 shifts out after 8 bits
 tb_bits:
 	call	tb_edge2
 	ret	nc			; a pulse too long
 tb_p_bit_thr:
-	ld	a,0xCB			; (TB_BIT_THR)
+	ld	a,TB_V_BIT_THR		; (TB_BIT_THR)
 	cp	b
 	rl	l
 tb_p_bit_lo2:
-	ld	b,0xB0			; (TB_BIT_LO)
+	ld	b,TB_V_BIT_LO		; (TB_BIT_LO)
 	jp	nc,tb_bits
 	ld	a,h
 	xor	l
@@ -197,7 +215,9 @@ tb_ret:
 	rrca
 	out	(0xFE),a
 	pop	af
-	ei
+	IFNDEF TB_STUB			; (the snapshot stub, zx/snap/stub.asm: the
+	ei				;   ROM's interrupt would write into the
+	ENDIF				;   game's system variables)
 	ret	c
 	ld	a,(tb_err)
 	or	a			; (carry clear)
@@ -211,7 +231,7 @@ tb_edge2:
 	ret	nc
 tb_edge1:
 tb_p_delay:
-	ld	a,0x16			; (TB_DELAY)
+	ld	a,TB_V_DELAY		; (TB_DELAY)
 .d:
 	dec	a
 	jr	nz,.d
@@ -233,5 +253,5 @@ tb_p_delay:
 	ret
 
 tb_err:		db	0
-tb_limit:	dw	0			; edge tries while waiting for a pilot
+tb_limit:	dw	TB_V_LIMIT		; edge tries while waiting for a pilot
 tb_wait:	dw	0

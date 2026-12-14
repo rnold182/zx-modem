@@ -1,6 +1,6 @@
 idf_component_register(SRCS "main.c" "led.c" "link.c" "netmgr.c" "fetch.c" "apps.c" "svc_http.c" "svc_tape.c" "svc_zxdb.c"
                        INCLUDE_DIRS "."
-                       REQUIRES tape tapeio translit zxdb esp_driver_gpio esp_driver_rmt esp_timer
+                       REQUIRES tape tapeio translit zxdb snap esp_driver_gpio esp_driver_rmt esp_timer
                                 esp_wifi esp_netif esp_event nvs_flash lwip
                                 esp_http_client mbedtls esp_partition)
 
@@ -9,6 +9,7 @@ idf_component_register(SRCS "main.c" "led.c" "link.c" "netmgr.c" "fetch.c" "apps
 #    2-5 s), and its code alone, _binary_zxmenu_bin_*
 #  - the fast start (zx/boot), _binary_zxboot_tap_*: PLAY sends it, then zxmenu.bin fast
 #  - the apps (apps/*), _binary_<name>_bin_*; system O <id> sends one (apps.c)
+#  - the snapshot loader stub (zx/snap), _binary_snapstub_bin_* (svc_tape.c)
 # Apps build against sdk/ only (the API contract), never against the menu.
 set(REPO_DIR ${CMAKE_CURRENT_LIST_DIR}/../..)
 set(ZX_DIR ${REPO_DIR}/zx)
@@ -28,6 +29,7 @@ set(VVV_DIR ${REPO_DIR}/apps/zx-vvv/zx)
 set(LINKTEST_BIN ${ZX_OUT}/linktest.bin)
 set(LINKTEST_DIR ${REPO_DIR}/apps/linktest)
 set(ZXDB_BIN ${ZX_OUT}/zxdb.bin)
+set(SNAPSTUB_BIN ${ZX_OUT}/snapstub.bin)
 file(GLOB ZX_LIB_SRCS ${ZX_DIR}/lib/*.asm ${SDK_DIR}/*.inc)
 file(GLOB VVV_SRCS ${VVV_DIR}/*.asm)
 add_custom_command(
@@ -75,7 +77,14 @@ add_custom_command(
     DEPENDS ${REPO_DIR}/apps/zxdb/zxdb.asm ${ZX_LIB_SRCS}
     COMMENT "Assembling apps/zxdb -> zxdb.bin"
     VERBATIM)
-add_custom_target(zxprograms DEPENDS ${MENU_TAP} ${MENU_BIN} ${BOOT_TAP} ${WIFI_BIN} ${VVV_BIN} ${LINKTEST_BIN} ${ZXDB_BIN})
+add_custom_command(
+    OUTPUT ${SNAPSTUB_BIN}
+    COMMAND ${SJASMPLUS} --nologo --inc=${ZX_DIR}/lib ${ZX_DIR}/snap/stub.asm
+    WORKING_DIRECTORY ${ZX_OUT}
+    DEPENDS ${ZX_DIR}/snap/stub.asm ${ZX_LIB_SRCS}
+    COMMENT "Assembling zx/snap -> snapstub.bin"
+    VERBATIM)
+add_custom_target(zxprograms DEPENDS ${MENU_TAP} ${MENU_BIN} ${BOOT_TAP} ${WIFI_BIN} ${VVV_BIN} ${LINKTEST_BIN} ${ZXDB_BIN} ${SNAPSTUB_BIN})
 target_add_binary_data(${COMPONENT_LIB} ${MENU_TAP} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${MENU_BIN} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${BOOT_TAP} BINARY DEPENDS zxprograms)
@@ -83,3 +92,4 @@ target_add_binary_data(${COMPONENT_LIB} ${WIFI_BIN} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${VVV_BIN} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${LINKTEST_BIN} BINARY DEPENDS zxprograms)
 target_add_binary_data(${COMPONENT_LIB} ${ZXDB_BIN} BINARY DEPENDS zxprograms)
+target_add_binary_data(${COMPONENT_LIB} ${SNAPSTUB_BIN} BINARY DEPENDS zxprograms)

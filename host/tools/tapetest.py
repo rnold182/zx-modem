@@ -3,9 +3,11 @@
 
     python host/tools/tapetest.py [--fetch N] [--launch] [--build build]
 
---fetch N   download N tapes first: 48K games that ZXDB lists as "Available",
+--fetch N   have N tapes first: 48K games that ZXDB lists as "Available",
             through the ZXDB API (api.zxinfo.dk v5) and Spectrum Computing,
             into build/tapes/ (kept: later runs reuse them, no network).
+            Downloads go through polite.py: one per 10 s, and at most 10
+            in a run (run it again later for more; please don't raise it).
 --launch    load each one as the ZXDB Loader does: the fast start to the
             menu, the app's start_load (LOAD "" on a power-on machine).
             Without it: LOAD "" typed on a freshly started 48K.
@@ -22,6 +24,7 @@ ULA's I/O contention, so a timing or level mistake shows up as a load error
 the way it would on the real machine.
 """
 import io
+import polite
 import json
 import os
 import subprocess
@@ -35,15 +38,17 @@ QUERIES = ['dizzy', 'codemasters', 'mastertronic', 'firebird', 'alternative', 'z
 
 
 def get(url, binary=False):
-    # curl, not urllib: Python's certificate store rejects the API's chain
-    r = subprocess.run(['curl', '-s', '-m', '60', '-A', 'zx-modem-tapetest', url],
-                       capture_output=True, check=False)
-    return r.stdout if binary else json.loads(r.stdout or b'null')
+    status, body = polite.get(url)          # (stops the run on a refusal)
+    if status != 200:
+        return b'' if binary else None
+    return body if binary else json.loads(body or b'null')
 
 
 def fetch(n, out):
     os.makedirs(out, exist_ok=True)
     have = {f[:-4] for f in os.listdir(out) if f.endswith('.tzx')}
+    if len(have) >= n:                      # enough already: no requests
+        return
     for q in QUERIES:
         s = get(f'{API}/search/{q}?size=25&mode=tiny&contenttype=SOFTWARE'
                 f'&machinetype=ZX-Spectrum%2048K&availability=Available&genretype=GAMES')
@@ -53,7 +58,7 @@ def fetch(n, out):
             eid = h['_id']
             if eid in have:
                 continue
-            e = get(f'{API}/entries/{eid}')['_source']
+            e = (get(f'{API}/entries/{eid}') or {}).get('_source') or {}
             paths = [f['path'] for r in e.get('releases') or [] for f in r.get('files') or []
                      if f['path'].lower().endswith('.tzx.zip')]
             if not paths:
@@ -90,7 +95,7 @@ def main(argv):
     os.makedirs(os.path.join(tapes, 'scr'), exist_ok=True)
     files = sorted(f for f in os.listdir(tapes) if f.endswith(('.tzx', '.tap')))
     if not files:
-        sys.exit(f'no tapes in {tapes}: run with --fetch 50 first')
+        sys.exit(f'no tapes in {tapes}: run with --fetch 10 first')
     bad = 0
     for f in files:
         cmd = [exe, '--build', build, '--tape', os.path.join(tapes, f),
@@ -106,4 +111,4 @@ def main(argv):
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv))
+    sys.exit(polite.run(lambda: main(sys.argv)))

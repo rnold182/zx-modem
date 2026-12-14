@@ -312,22 +312,27 @@ size_t zxdb_entry_record(const char *json, size_t n, uint8_t *out, size_t cap)
     put_s(&o, e.genre);
     at_count = o.len;
     put_u(&o, 0, 1);
-    /* Tape images only, never for a title whose rights holders refused
-     * distribution (nor from ZXDB's "denied" folder). */
-    for (unsigned i = 0; i < e.nfiles && e.h.avail != ZXDB_DENIED && count < ZXDB_FILES_MAX; i++) {
-        file_t *x = &e.file[i];
-        uint8_t fmt = ends_with(x->path, ".tzx.zip") || ends_with(x->path, ".tzx") ? ZXDB_TZX
-                    : ends_with(x->path, ".tap.zip") || ends_with(x->path, ".tap") ? ZXDB_TAP : 0;
-        if (!fmt || !strncmp(x->path, "/denied/", 8) || x->path[0] != '/')
-            continue;
-        put_u(&o, fmt, 1);
-        put_u(&o, x->size > 0xFFFFFF ? 0xFFFFFF : x->size, 3);
-        put_u(&o, x->release < RELEASES_MAX ? e.rel[x->release].year : 0, 2);
-        put_s(&o, x->release < RELEASES_MAX ? e.rel[x->release].pub : "");
-        put_s(&o, x->comment);
-        put_s(&o, x->path);
-        count++;
-    }
+    /* Tape images, then snapshots (ZXDB Loader Z5: a 48K .z80 or .sna loads
+     * through the modem; a 128K one is refused when it is read). Never for
+     * a title whose rights holders refused distribution (nor from ZXDB's
+     * "denied" folder). */
+    for (int pass = 0; pass < 2; pass++)
+        for (unsigned i = 0; i < e.nfiles && e.h.avail != ZXDB_DENIED && count < ZXDB_FILES_MAX; i++) {
+            file_t *x = &e.file[i];
+            uint8_t fmt = pass == 0 ? (ends_with(x->path, ".tzx.zip") || ends_with(x->path, ".tzx") ? ZXDB_TZX
+                                     : ends_with(x->path, ".tap.zip") || ends_with(x->path, ".tap") ? ZXDB_TAP : 0)
+                                    : (ends_with(x->path, ".z80.zip") || ends_with(x->path, ".z80") ? ZXDB_Z80
+                                     : ends_with(x->path, ".sna.zip") || ends_with(x->path, ".sna") ? ZXDB_SNA : 0);
+            if (!fmt || !strncmp(x->path, "/denied/", 8) || x->path[0] != '/')
+                continue;
+            put_u(&o, fmt, 1);
+            put_u(&o, x->size > 0xFFFFFF ? 0xFFFFFF : x->size, 3);
+            put_u(&o, x->release < RELEASES_MAX ? e.rel[x->release].year : 0, 2);
+            put_s(&o, x->release < RELEASES_MAX ? e.rel[x->release].pub : "");
+            put_s(&o, x->comment);
+            put_s(&o, x->path);
+            count++;
+        }
     if (o.full)
         return 0;
     out[at_count] = (uint8_t)count;

@@ -74,9 +74,16 @@ int main(void)
         CHECK(p[0] == 3 && !memcmp(p + 1, "48K", 3));
         p += 1 + p[0];
         p += 1 + p[0];                      /* genre */
-        CHECK(p[0] == 2);                   /* the tzx and the TAP; not .z80, not denied/ */
+        CHECK(p[0] == 3);                   /* the tzx, the TAP, then the z80; not denied/ */
         p++;
         CHECK(p[0] == ZXDB_TZX && (p[1] | p[2] << 8 | p[3] << 16) == 40000 && (p[4] | p[5] << 8) == 1987);
+        for (int k = 0; k < 2; k++) {       /* past the tzx and the TAP */
+            p += 6;
+            p += 1 + p[0];                  /* publisher */
+            p += 1 + p[0];                  /* comment */
+            p += 1 + p[0];                  /* path */
+        }
+        CHECK(p[0] == ZXDB_Z80 && (p[1] | p[2] << 8 | p[3] << 16) == 30000);
     }
     n = zxdb_entry_record(entry_denied, strlen(entry_denied), rec, sizeof rec);
     CHECK(n > 0 && rec[5] == ZXDB_DENIED && rec[n - 1] == 0);   /* no files offered */

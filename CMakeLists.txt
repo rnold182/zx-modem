@@ -23,6 +23,7 @@ enable_testing()
 add_subdirectory(components/tape)
 add_subdirectory(components/translit)
 add_subdirectory(components/zxdb)
+add_subdirectory(components/snap)
 add_subdirectory(host)
 add_subdirectory(apps/zx-vvv/host)
 
@@ -159,6 +160,17 @@ if(SJASMPLUS)
         DEPENDS ${CMAKE_SOURCE_DIR}/apps/zxdb/zxdb.asm ${ZX_LIB_SRCS}
         COMMENT "Assembling apps/zxdb -> zxdb.bin"
         VERBATIM)
+    # The snapshot loader stub (ZXDB Loader Z5): the modem relocates it
+    # (components/snap); turbotest --snap runs it.
+    set(SNAPSTUB_BIN ${CMAKE_BINARY_DIR}/snapstub.bin)
+    add_custom_command(
+        OUTPUT ${SNAPSTUB_BIN}
+        COMMAND ${SJASMPLUS} --nologo --inc=${CMAKE_SOURCE_DIR}/zx/lib --lst=snapstub.lst
+                --sym=snapstub.sym ${CMAKE_SOURCE_DIR}/zx/snap/stub.asm
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+        DEPENDS ${CMAKE_SOURCE_DIR}/zx/snap/stub.asm ${CMAKE_SOURCE_DIR}/zx/lib/turbo.asm
+        COMMENT "Assembling zx/snap -> snapstub.bin"
+        VERBATIM)
     set(TURBO_HARNESS ${CMAKE_BINARY_DIR}/turbo_harness.bin)
     add_custom_command(
         OUTPUT ${TURBO_HARNESS}
@@ -169,7 +181,7 @@ if(SJASMPLUS)
         COMMENT "Assembling host/turbo/harness -> turbo_harness.bin"
         VERBATIM)
     add_custom_target(zx ALL DEPENDS ${MODEMTEST_TAP} ${ZXMENU_TAP} ${ZXBOOT_TAP} ${ZXBOOT_TZX} ${WIFISETUP_BIN} ${FETCHDEMO_TAP}
-                      ${VVV_BIN} ${URLTEST_BIN} ${ZX_MAP} ${TURBO_HARNESS} ${LINKTEST_BIN} ${ZXDB_BIN})
+                      ${VVV_BIN} ${URLTEST_BIN} ${ZX_MAP} ${TURBO_HARNESS} ${LINKTEST_BIN} ${ZXDB_BIN} ${SNAPSTUB_BIN})
 else()
     message(STATUS "sjasmplus not found: skipping zx/ targets (install it and re-run cmake)")
 endif()

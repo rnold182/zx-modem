@@ -73,6 +73,8 @@ typedef struct {
 typedef struct {
     const tape_timing_t *tm;
     const uint8_t *blk;
+    uint8_t (*get)(void *arg, size_t i);   /* or byte i from here (tape_enc_init_get) */
+    void    *get_arg;
     size_t   len;
     size_t   pos;       /* current byte */
     uint32_t count;     /* pulses left in the current phase */
@@ -83,6 +85,12 @@ typedef struct {
 
 void tape_enc_init(tape_enc_t *e, const tape_timing_t *tm,
                    const uint8_t *blk, size_t len);
+
+/* The same for a block that isn't in memory as one piece: byte i (flag,
+ * data, checksum) comes from get(arg, i), as the pulses need it (the
+ * modem's snapshot blocks: flash with a few bytes laid over it). */
+void tape_enc_init_get(tape_enc_t *e, const tape_timing_t *tm,
+                       uint8_t (*get)(void *arg, size_t i), void *arg, size_t len);
 
 /* Next pulse into *out. Returns false when the block (incl. pause) is done. */
 bool tape_enc_next(tape_enc_t *e, tape_pulse_t *out);

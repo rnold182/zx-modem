@@ -6,6 +6,14 @@
  *   P          play the kept tape from the start: no reply, the tape itself
  *              follows ~1 s after the request (the client starts LOAD "")
  *
+ * Snapshots (ZXDB Loader Z5): L takes a 48K .z80 or .sna too (format 3); it
+ * is read into a RAM image and planned (components/snap). Then
+ *   S          reply `snap` (type 11): [E:2] the loader stub, relocated for
+ *              E; the client moves it there and runs it
+ *   M          the stub asks for the memory: no reply, the two memory blocks
+ *              (fast timing), again whenever the stub asks (a block that
+ *              didn't load)
+ *
  * At a "stop the tape" point (multi-load games) playing stops; PLAY on the
  * modem goes on from there (svc_tape_resume). The modem knows nothing about
  * where the address came from (ZXDB or anywhere else).
@@ -28,18 +36,41 @@
 #include "esp_partition.h"
 #include "esp_rom_crc.h"
 #include "miniz.h"
+#include "snap.h"
 #include "tape.h"
 #include "tapeio.h"
 #include "fetch.h"
 #include "link.h"
 
 #define START_MS    1000            /* after P: the client's LOAD "" is ready */
+#define M_DELAY_MS  200             /* after M: the stub is in its loader */
 #define PART_SUBTYPE 0x40           /* "tapes" in partitions.csv */
 #define HALF        (512 * 1024)    /* download | tape */
 #define SECTOR      4096
 #define WINDOW      32768           /* deflate's window (TINFL_LZ_DICT_SIZE) */
+#define SNAP_IMG    (HALF + 256 * 1024)   /* a snapshot's RAM image, in the tape
+                                     *   half after the file (which must be
+                                     *   smaller): a ZXDB search, which uses
+                                     *   the download half, leaves it alone */
 
-enum { ERR_NOT_TAPE = 8, ERR_TOO_BIG = 9, ERR_BLOCK = 10, ERR_NO_TAPE = 11 };
+enum { ERR_NOT_TAPE = 8, ERR_TOO_BIG = 9, ERR_BLOCK = 10, ERR_NO_TAPE = 11, ERR_SNAP = 12 };
+
+extern const uint8_t snapstub_start[] asm("_binary_snapstub_bin_start");
+extern const uint8_t snapstub_end[] asm("_binary_snapstub_bin_end");
+
+static struct {
+    bool ready;
+    snap_regs_t regs;
+    snap_plan_t plan;
+    snap_img_t img;
+    uint8_t stub[512];
+    size_t stub_len;
+    esp_partition_mmap_handle_t map;
+    bool mapped;
+    int block;                      /* M: the block being played */
+    tape_enc_t enc;
+    bool enc_on;
+} s_snap;
 
 static const char *TAG = "tape";
 
@@ -106,8 +137,17 @@ static esp_err_t dl_sink(void *arg, size_t off, const uint8_t *data, size_t len)
     return out_write(arg, data, len);
 }
 
+static void snap_drop(void)
+{
+    if (s_snap.mapped)
+        esp_partition_munmap(s_snap.map);
+    s_snap.mapped = false;
+    s_snap.ready = false;
+}
+
 static void unmap(void)
 {
+    snap_drop();
     if (s_tape.mapped)
         esp_partition_munmap(s_tape.map);
     s_tape.mapped = false;
@@ -159,7 +199,8 @@ static bool zip_find(const uint8_t *z, size_t n, zip_entry_t *e, char *name, siz
         size_t loc = rd(z + cd + 42, 4), data;
         const char *fn = (const char *)z + cd + 46;
 
-        if (cd + 46 + nlen > n || !(ends_with(fn, nlen, ".tzx") || ends_with(fn, nlen, ".tap"))) {
+        if (cd + 46 + nlen > n || !(ends_with(fn, nlen, ".tzx") || ends_with(fn, nlen, ".tap") ||
+                                    ends_with(fn, nlen, ".z80") || ends_with(fn, nlen, ".sna"))) {
             cd = next;
             continue;
         }
@@ -180,7 +221,7 @@ static bool zip_find(const uint8_t *z, size_t n, zip_entry_t *e, char *name, siz
         e->data = z + data;
         return true;
     }
-    snprintf(msg, msg_size, "No .tap or .tzx in the zip");
+    snprintf(msg, msg_size, "No tape or snapshot in the zip");
     return false;
 }
 
@@ -268,6 +309,110 @@ static uint8_t *unzip_to_ram(const zip_entry_t *e, char *msg, size_t msg_size)
         return NULL;
     }
     return out;
+}
+
+/* ---- Snapshots (Z5) ---------------------------------------------------- */
+
+static bool snap_put_flash(void *arg, size_t off, const uint8_t *d, size_t n)
+{
+    (void)arg;
+    return off + n <= SNAP_RAM && esp_partition_write(s_part, SNAP_IMG + off, d, n) == ESP_OK;
+}
+
+/* The file f (mapped) holds a snapshot: read it into the RAM image, plan
+ * where the stub runs, reply `tape` with format 3. */
+static void load_snap(const uint8_t *f, size_t len, const char *name)
+{
+    const size_t pkg_len = (size_t)(snapstub_end - snapstub_start);
+    uint16_t e_len = snap_stub_len(snapstub_start, pkg_len);
+    bool sna = ends_with(name, strlen(name), ".sna");
+    char msg[48];
+    uint8_t d[6 + 32];
+    const void *ram;
+    uint64_t t = 0;
+    unsigned blocks = 0;
+    size_t nl;
+
+    if (!s_part || len > SNAP_IMG - HALF) {
+        unmap();
+        link_send_error_code(ERR_SNAP, !s_part ? "Snapshots need the tapes partition"
+                                               : "Not a 48K snapshot");
+        return;
+    }
+    if (esp_partition_erase_range(s_part, SNAP_IMG, SNAP_RAM) != ESP_OK) {
+        unmap();
+        link_send_error_code(ERR_SNAP, "Can't store the snapshot");
+        return;
+    }
+    if (!snap_read(f, len, sna, &s_snap.regs, snap_put_flash, NULL, msg, sizeof msg)) {
+        unmap();
+        link_send_error_code(ERR_SNAP, msg);
+        return;
+    }
+    unmap();                                /* the file's map goes */
+    if (esp_partition_mmap(s_part, SNAP_IMG, SNAP_RAM, ESP_PARTITION_MMAP_DATA, &ram,
+                           &s_snap.map) != ESP_OK) {
+        link_send_error_code(ERR_SNAP, "Can't read the tape store");
+        return;
+    }
+    s_snap.mapped = true;
+    if (!e_len || !snap_plan(ram, &s_snap.regs, e_len, &s_snap.plan, msg, sizeof msg)) {
+        snap_drop();
+        link_send_error_code(ERR_SNAP, e_len ? msg : "Bad loader stub");
+        return;
+    }
+    s_snap.stub_len = snap_stub(snapstub_start, pkg_len, &s_snap.regs, &s_snap.plan, s_snap.stub,
+                                sizeof s_snap.stub);
+    snap_img_init(&s_snap.img, ram, &s_snap.regs, &s_snap.plan);
+    {   /* how long the blocks play */
+        const tape_timing_t *tm = link_fast_timing();
+        for (int b = 0; b < 2; b++) {
+            size_t n = snap_img_block(&s_snap.img, b);
+            if (!n)
+                continue;
+            blocks++;
+            t += (uint64_t)tm->pilot_data * tm->pilot + tm->sync1 + tm->sync2;
+            for (size_t i = 0; i < n; i++) {
+                unsigned ones = (unsigned)__builtin_popcount(snap_img_get(&s_snap.img, i));
+                t += 2ull * (ones * tm->one + (8 - ones) * tm->zero);
+            }
+        }
+    }
+    s_snap.ready = s_snap.stub_len > 0;
+    ESP_LOGI(TAG, "%s: snapshot, PC %04X SP %04X, stub at %04X (%u, %02X), tail %04X", name,
+             s_snap.regs.pc, s_snap.regs.sp, s_snap.plan.e_start, s_snap.plan.e_len,
+             s_snap.plan.e_val, s_snap.plan.t_start);
+    t = t / 3500000 + 1;
+    d[0] = 3;
+    d[1] = (uint8_t)blocks;
+    d[2] = 0;
+    d[3] = (uint8_t)t;
+    d[4] = (uint8_t)(t >> 8);
+    d[5] = 0;
+    nl = strlen(name) < 32 ? strlen(name) : 32;
+    for (size_t i = 0; i < nl; i++)
+        d[6 + i] = name[i] >= 32 && name[i] < 127 ? name[i] : '?';
+    link_send(RESP_TAPE, d, 6 + nl, 200);
+}
+
+/* M: the memory blocks, one after the other. */
+static bool snap_pulse(void *arg, tape_pulse_t *p)
+{
+    (void)arg;
+    for (;;) {
+        if (s_snap.enc_on && tape_enc_next(&s_snap.enc, p))
+            return true;
+        s_snap.enc_on = false;
+        if (s_snap.block >= 2)
+            return false;
+        {
+            size_t n = snap_img_block(&s_snap.img, s_snap.block++);
+            if (n) {
+                tape_enc_init_get(&s_snap.enc, link_fast_timing(), snap_img_get, &s_snap.img, n);
+                s_snap.enc_on = true;
+            }
+        }
+    }
 }
 
 static void load(const char *url)
@@ -365,6 +510,10 @@ static void load(const char *url)
         }
         memcpy(s_tape.ram, buf, len);
         img = s_tape.ram;
+    }
+    if (img && (ends_with(name, strlen(name), ".z80") || ends_with(name, strlen(name), ".sna"))) {
+        load_snap(img, len, name);
+        return;
     }
     if (!img || tzx_scan(img, len, &info) != TZX_END || !info.blocks) {
         unmap();
@@ -479,6 +628,26 @@ void svc_tape(uint8_t cmd, const uint8_t *args, size_t nargs)
         tzx_init(&s_tape.player, s_tape.data, s_tape.len);
         ESP_LOGI(TAG, "P: playing");
         play();
+    } else if (cmd == 'S') {
+        static uint8_t d[2 + sizeof s_snap.stub];
+        if (!s_snap.ready) {
+            link_send_error_code(ERR_NO_TAPE, "No snapshot loaded");
+            return;
+        }
+        d[0] = (uint8_t)s_snap.plan.e_start;
+        d[1] = (uint8_t)(s_snap.plan.e_start >> 8);
+        memcpy(d + 2, s_snap.stub, s_snap.stub_len);
+        link_send(RESP_SNAP, d, 2 + s_snap.stub_len, 0);
+    } else if (cmd == 'M') {
+        if (!s_snap.ready) {                /* (the stub waits; nothing to send) */
+            ESP_LOGW(TAG, "M: no snapshot");
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(M_DELAY_MS));
+        s_snap.block = 0;
+        s_snap.enc_on = false;
+        ESP_LOGI(TAG, "M: the memory");
+        ESP_ERROR_CHECK(tapeio_tx_stream(snap_pulse, NULL));
     } else {
         link_send_error("Unknown request");
     }

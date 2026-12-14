@@ -112,7 +112,9 @@ spectrumcomputing.co.uk, unzips it, checks it and plays it into EAR with
 its own TZX player, while the app starts the ROM's `LOAD ""` on a machine
 set up as after power-on, so the game's own loader runs as from a real
 tape. Multi-load games stop the tape where they ask to; PLAY on the modem
-goes on.
+goes on. A 48K snapshot (`.z80`, `.sna`) loads too (firmware 0.13): the
+modem places a small loader in the snapshot's own memory, which loads the
+rest at four times tape speed and starts the game where it was saved.
 
 Titles whose rights holders refused distribution are listed, marked
 `DENIED`, but never offered for loading.

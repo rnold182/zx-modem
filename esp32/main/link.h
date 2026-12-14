@@ -4,10 +4,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "tape.h"
 #include "esp_err.h"
 
 #define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 12
+#define FW_VERSION_MINOR 13
 #define PROTO_VERSION    1
 
 /* The tape task: the only user of the transmitter. It answers requests and
@@ -34,7 +35,7 @@ bool link_sending(void);
 /* For the services, on the link task only (docs/link-protocol.md 4.2, 5.2). */
 enum { RESP_BODY = 0, RESP_ERROR = 1, RESP_URLINFO = 3, RESP_NETLIST = 4, RESP_WIFI = 5,
        RESP_OVERLAY = 6, RESP_INFO = 7, RESP_TAPE = 8,
-       RESP_ZXDB_LIST = 9, RESP_ZXDB_ENTRY = 10 };
+       RESP_ZXDB_LIST = 9, RESP_ZXDB_ENTRY = 10, RESP_SNAP = 11 };
 enum { LINK_TRUNCATED = 0x02 };     /* header flag: the modem cut the data */
 
 /* One response, in chunks of up to 1024 bytes. field45 = header bytes 4-5
@@ -42,6 +43,8 @@ enum { LINK_TRUNCATED = 0x02 };     /* header flag: the modem cut the data */
 void link_send_ex(uint8_t type, const uint8_t *data, size_t len,
                   uint16_t http, uint16_t field45, uint8_t flags);
 void link_send(uint8_t type, const uint8_t *data, size_t len, uint16_t http);
+/* The fast replies' timing (flag 0x81; zx/lib/turbo.asm is set up for it). */
+const tape_timing_t *link_fast_timing(void);
 void link_send_error(const char *msg);
 /* An error whose data starts with a service's code byte (1-31). */
 void link_send_error_code(uint8_t code, const char *msg);

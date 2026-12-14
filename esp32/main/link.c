@@ -97,6 +97,11 @@ static void send_block(uint8_t flag, const uint8_t *p, size_t n)
     free(blk);
 }
 
+const tape_timing_t *link_fast_timing(void)
+{
+    return &s_fast_timing;
+}
+
 /* field45 goes into header bytes 4-5: the total length, or for an overlay
  * its load address. flags are ORed into every header (LINK_TRUNCATED). */
 void link_send_ex(uint8_t type, const uint8_t *data, size_t len,

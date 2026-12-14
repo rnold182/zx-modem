@@ -17,6 +17,19 @@ void tape_enc_init(tape_enc_t *e, const tape_timing_t *tm,
     e->bit = 0x80;
 }
 
+void tape_enc_init_get(tape_enc_t *e, const tape_timing_t *tm,
+                       uint8_t (*get)(void *arg, size_t i), void *arg, size_t len)
+{
+    memset(e, 0, sizeof *e);
+    e->tm = tm;
+    e->get = get;
+    e->get_arg = arg;
+    e->len = len;
+    e->phase = PH_PILOT;
+    e->count = (len > 0 && get(arg, 0) < 0x80) ? tm->pilot_header : tm->pilot_data;
+    e->bit = 0x80;
+}
+
 bool tape_enc_next(tape_enc_t *e, tape_pulse_t *out)
 {
     out->pause = false;
@@ -37,7 +50,8 @@ bool tape_enc_next(tape_enc_t *e, tape_pulse_t *out)
         return true;
     case PH_DATA:
         /* Two equal pulses per bit, MSB first. */
-        out->tstates = (e->blk[e->pos] & e->bit) ? e->tm->one : e->tm->zero;
+        out->tstates = ((e->get ? e->get(e->get_arg, e->pos) : e->blk[e->pos]) & e->bit)
+                     ? e->tm->one : e->tm->zero;
         if (e->half ^= 1)
             return true;
         e->bit >>= 1;
