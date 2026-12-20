@@ -386,11 +386,11 @@ Addresses (resolution, `index.8tml`, fragments, typed `host/path`) are done by t
 |---|---|
 | `4000–57FF` | Screen bitmap |
 | `5800–5AFF` | Attributes (`FLASH, BRIGHT, PAPER[3], INK[3]` per cell) |
-| `5B00–7FFF` | System variables, BASIC, stack. Contended memory, so avoid placing code here. |
+| `5B00–7FFF` | System variables, BASIC, stack. Contended memory, so avoid placing code here. zx-vvv keeps its history and 64 screen bookmarks at `7580–7BFF`, free memory under the stack, after checking at start that BASIC ends below it and the stack is above `7F00` (decided 2026-12-15; `docs/app-api.md` §2) |
 | `8000–8FFF` | The ZX MODEM menu and its API table (the browser borrows its screen, link and text-entry routines); the menu stays below 0x9000 (build check) |
-| `9000–9FFF` | The menu's spare area, the running app's (`APP_SPARE`, decided 2026-11-23): zx-vvv's big buffers (address and fetch buffers, text window, link runs, focus save, history, 64 bookmarks) |
-| `A000–` | Browser code and data (~8 KB in M4: no font tables, glyphs are made from the ROM font while drawing), then its buffers (not loaded from tape; the fetch and renderer buffers share memory): 64 screen bookmarks, the screen's link runs, the focused link's saved attributes and address, a 512-byte history
-| `–FF57` | Raw page buffer: the rest, up to the UDGs (~15.3 KB since 2026-11-23) |
+| `9000–9FFF` | The menu's spare area, the running app's (`APP_SPARE`, decided 2026-11-23): zx-vvv's buffers (the request, address and fetch buffers, text window, renderer cells, site and style caches, link runs, focus save); not loaded from tape |
+| `A000–` | Browser code and data only (~15 KB since M8: no font tables, glyphs are made from the ROM font while drawing) |
+| `–FF57` | Raw page buffer: the rest, up to the UDGs (~9.1 KB since 2026-12-15; was ~7.6 KB) |
 | `5B00–5BFF` | The printer buffer: the renderer's source line buffer (256-aligned) |
 
 *Decided 2026-11-22: zx-vvv is a kind 1 app (loaded at 0xA000, returns to the menu), not a program replacing the menu. If the page buffer gets too small, a kind 2 program with its own link code is still possible.*

@@ -35,6 +35,8 @@ HTTP_ASCII	equ	0x01		; http G flags: UTF-8 -> ASCII,
 HTTP_ONE	equ	0x02		;   one reply: url 0 type 0 body
 SAVE_SIZE	equ	64		; page bytes an error reply may cover
 BORDCR		equ	23624		; system variable: border colour * 8
+STKEND		equ	23653		; system variable: the end of BASIC's memory
+STACK_MIN	equ	0x7F00		; the machine stack at the start: above this
 SHEET_MAX	equ	1200		; a stylesheet's reply: url 0 type 0 sheet
 SITES		equ	4		; sites whose site.8ss (or its absence) is kept
 SITE_KEY	equ	64		; scheme://host:port, cut to 63
@@ -55,6 +57,35 @@ RESP_URLINFO	equ	3
 
 vvv:
 	ld	(app_sp),sp
+	; The history and the screen bookmarks live in free memory under the
+	; machine stack (LOW_BASE-LOW_END, docs/app-api.md 2): BASIC must end
+	; below it, and the stack must be where CLEAR 32767 puts it. Otherwise
+	; say so and go back, touching nothing.
+	ld	hl,(STKEND)
+	ld	de,LOW_BASE
+	or	a
+	sbc	hl,de			; carry: BASIC ends below LOW_BASE
+	jr	nc,no_room
+	ld	hl,-STACK_MIN
+	add	hl,sp			; carry: SP >= STACK_MIN
+	jr	c,room
+no_room:
+	ld	a,A_BODY
+	call	scr_cls
+	ld	hl,s_lowmem
+	ld	bc,10*256+1
+	ld	a,A_MSG
+	call	text_at
+	ld	hl,s_lowmem2
+	ld	bc,12*256+1
+	ld	a,A_BODY
+	call	text_at
+	ld	hl,s_lowmem3
+	ld	bc,13*256+1
+	ld	a,A_BODY
+	call	text_at
+	jp	wait_key		; any key: back to the menu
+room:
 	ld	a,(BORDCR)		; the menu's border, for when we go back
 	ld	(bordcr_save),a
 	ld	hl,site_cache		; no stylesheets known yet
@@ -500,6 +531,10 @@ page_restore:
 ; bytes back; Accept text/8tml, HTML and media refused.
 send_get:
 	ld	(req+3),hl
+	ld	hl,'G'*256+0x01		; http service, G (req isn't loaded:
+	ld	(req),hl		;   it is in the spare area)
+	ld	a,HTTP_ASCII|HTTP_ONE
+	ld	(req+2),a
 	ld	de,req_url
 	ld	hl,url_out
 	call	u_strcpy
@@ -1727,6 +1762,9 @@ help_lines:
 		db	13,1,A_ITEM,"SPACE",0,	13,8,A_BODY,"stops a page loading",0
 		db	23,1,A_HINT,"Any key: back to the page",0
 		db	0
+s_lowmem:	db	"BASIC is using zx-vvv's memory.",0
+s_lowmem2:	db	"Type NEW and CLEAR 32767, then",0
+s_lowmem3:	db	"RANDOMIZE USR 32768 (the menu).",0
 s_links:	db	"Links",0
 s_listkeys:	db	"6/7 ENTER go  N/M more  L back",0
 s_nolinks:	db	"No links on this page",0
@@ -1787,9 +1825,15 @@ page_cut:	db	0
 rx_end:		dw	0
 http_status:	dw	0
 
-req:		db	0x01,'G',HTTP_ASCII|HTTP_ONE	; http service, G
-		dw	PAGE_MAX
 code_end:					; the buffers aren't loaded from tape
+page_buf:					; the page, up to APP_END
+PAGE_MAX	equ	APP_END - page_buf
+linebuf		equ	0x5B00			; the printer buffer: a source line (256-aligned)
+
+; The menu's spare area (APP_SPARE, docs/app-api.md 2): the big buffers, so
+; the page buffer above gets 4 KB more. Not loaded, gone when zx-vvv quits.
+	org	APP_SPARE
+req:		ds	5			; http service, G, flags, max (send_get)
 req_url:	ds	URL_MAX+1+10+40		; (after req) url 0 accept 0 refuse
 input:		ds	ADDR_MAX+1
 tagbuf:		ds	16
@@ -1804,13 +1848,6 @@ hdr_part:	ds	PARTIAL_SIZE		; the page header's styles
 skey:		ds	SITE_KEY
 title_buf:	ds	32
 title_disp:	ds	16
-page_buf:					; the page, up to APP_END
-PAGE_MAX	equ	APP_END - page_buf
-linebuf		equ	0x5B00			; the printer buffer: a source line (256-aligned)
-
-; The menu's spare area (APP_SPARE, docs/app-api.md 2): the big buffers, so
-; the page buffer above gets 4 KB more. Not loaded, gone when zx-vvv quits.
-	org	APP_SPARE
 cur_url:	ds	URL_MAX+1		; the page's final address ("" = none)
 ; Used while finding and fetching an address, then free while a page is
 ; laid out: the renderer's buffers share their memory.
@@ -1826,9 +1863,18 @@ sheet_buf	equ	url_tmp			; a stylesheet's reply: url_tmp .. win
 	ASSERT	URL_TMP_SIZE+URL_OUT_SIZE+WIN_SIZE >= SHEET_MAX+1
 runs:		ds	MAX_RUNS*5		; the screen's link pieces
 found_url:	ds	256			; the focused link's address
-hist_buf:	ds	HIST_SIZE
-snaps:		ds	MAX_SCREENS*SNAP_SIZE
 ps_url:		ds	URL_MAX+1		; the last page sheet's address
 	ASSERT	$ <= APP_SPARE_END
+
+; Free memory under the machine stack (docs/app-api.md 2), checked at the
+; start: the history and the screen bookmarks, used now and then (Back, a
+; screen turned), so the ULA slowing this memory down doesn't matter. Never
+; a tape loader's destination.
+LOW_END		equ	0x7C00			; the stack stays above
+	org	LOW_END - HIST_SIZE - MAX_SCREENS*SNAP_SIZE
+LOW_BASE:
+hist_buf:	ds	HIST_SIZE
+snaps:		ds	MAX_SCREENS*SNAP_SIZE
+	ASSERT	$ == LOW_END
 
 	SAVEBIN	"vvv.bin", vvv, code_end - vvv

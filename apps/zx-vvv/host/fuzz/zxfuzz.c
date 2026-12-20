@@ -302,11 +302,13 @@ static void setup(void)
     sym_new_page = sym("new_page");
 
     /* Where writes are fine: the screen, the printer buffer (the line
-     * buffer), the system variables, the stack, the menu's variables and
-     * the app's memory. Not: the ROM, BASIC, the API table, instructions,
+     * buffer), the system variables, the stack, the free memory under it
+     * that zx-vvv checks and uses, the menu's variables and the app's
+     * memory. Not: the ROM, BASIC, the API table, instructions,
      * the UDGs. */
     allow(0x4000, 0x5D00, 1);
     allow(STACK_LOW, 0x8000, 1);
+    allow(sym("LOW_BASE"), STACK_LOW, 1);            /* history, bookmarks (vvv.asm) */
     allow(0x8000, API_END, 0);
     allow(32777, 32796, 1);                          /* basic_*, scr_*, link_header */
     allow(API_END, APP_END, 1);

@@ -31,11 +31,22 @@ the Spectrum.
 | Range | Use |
 |---|---|
 | 0x4000-0x5AFF | screen; the app owns it while it runs (the menu redraws after) |
-| 0x5B00-0x7FFF | system variables, BASIC, the machine stack (below 32768) |
+| 0x5B00-0x7FFF | system variables, BASIC, the machine stack (below 32768); free memory between them may be used, see below |
 | 0x8000-0x8FFF | the menu, its API table and buffers: **don't touch** |
 | 0x9000-0x9FFF | spare (`APP_SPARE`-`APP_SPARE_END`): **the app's** for buffers while it runs (4 KB); not loaded from tape, and gone when the app returns |
 | 0xA000-0xFF57 | **the app**: code, data, buffers (about 24 KB) |
 | 0xFF58-0xFFFF | user-defined graphics |
+
+**Free memory under the stack.** After the fast start BASIC holds only the
+small boot program, so most of 0x5D00-0x7F00 is free. An app may keep
+buffers there if it checks at its start, every time: `STKEND` (23653), the
+end of BASIC's memory, must be below its region (a BASIC program typed
+before going back to the menu lives there), and SP must be high enough to
+leave the stack room above it (`CLEAR` may have moved it). If not, it says
+so and returns, touching nothing. The ULA slows this memory down, so keep
+code and anything a tape loader loads into out of it. zx-vvv keeps its
+history and screen bookmarks at 0x7580-0x7BFF and wants SP at 0x7F00 or
+above.
 
 The ROM and its interrupt routine stay active (IM 1), so keep **IY** at its
 BASIC value (0x5C3A). Interrupts are on when the app starts; the link calls

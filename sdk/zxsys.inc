@@ -4,6 +4,8 @@ LAST_K		equ	23560		; last key pressed (ROM keyboard scan)
 FLAGS		equ	23611		; bit 5: a new key is in LAST_K
 FLAGS2		equ	23658		; bit 3: caps lock
 FRAMES		equ	23672		; 50 Hz counter (low byte used)
+FAST_MARK	equ	23728		; unused on a 48K: FAST_MAGIC here = the menu came
+FAST_MAGIC	equ	0xF5		;   from the fast start (zx/boot, zx/menu)
 ROM_CLS		equ	0x0D6B
 
 ; Key codes the ROM puts in LAST_K

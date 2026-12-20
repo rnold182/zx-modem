@@ -27,6 +27,8 @@
 
 BODY_AT		equ	0xF000		; above RAMTOP, below the UDGs
 MENU_AT		equ	0x8000
+FAST_MARK	equ	23728		; unused system variable (48K): the menu
+FAST_MAGIC	equ	0xF5		;   came from the fast start (as sdk/zxsys.inc)
 
 T_REM		equ	0xEA
 T_CLEAR		equ	0xFD
@@ -78,7 +80,11 @@ boot_main:
 	ld	de,MENU_LEN
 	ld	a,0xFF
 	call	turbo_load
-	jp	c,MENU_AT			; loaded: start the menu
+	jr	nc,.failed
+	ld	a,FAST_MAGIC			; loaded: the menu may ask for fast
+	ld	(FAST_MARK),a			;   replies from its first request
+	jp	MENU_AT				; start the menu
+.failed:
 	cp	TB_ERR_BREAK
 	ret	z				; SPACE: back to BASIC
 	ld	a,2				; "Press PLAY again" (upper screen)

@@ -118,9 +118,21 @@ start:
 	call	reset_items		; built-in items until the modem lists its apps
 	call	add_builtins
 	call	draw_menu
-	ld	a,1			; fast replies from the first one: this menu
-	call	link_set_fast		;   came from the modem it talks to, which
-	call	fetch_items		;   can send them (V still turns them off before 0.10)
+	; Fast replies from the first request when the fast start loaded this
+	; menu (zx/boot leaves FAST_MAGIC in FAST_MARK): that modem can send
+	; them. Otherwise (the ROM-speed tape, a Fuse test tape, back from
+	; BASIC) the first request goes at ROM speed, and the V reply turns fast
+	; replies on for firmware 0.10 or later.
+	ld	hl,FAST_MARK
+	ld	a,(hl)
+	ld	(hl),0			; (used once)
+	sub	FAST_MAGIC
+	jr	z,.fast_start
+	ld	a,1			; not the fast start: A = 0
+.fast_start:
+	xor	1			; fast start: A = 1
+	call	link_set_fast
+	call	fetch_items
 
 main_loop:
 	halt				; wait for the next frame (keyboard is read then)
