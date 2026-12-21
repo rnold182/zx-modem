@@ -19,11 +19,15 @@ and B goes back to the screen you were on. Stylesheets (M7) work:
 - **App 2, kind 1:** the menu loads it at 0xA000 and `CALL`s it; Q goes
   back to the menu. It borrows the menu's screen, link and text-entry
   routines through the API table (`docs/app-api.md`), so it's about 15 KB
-  on tape and leaves ~9.1 KB for the page. Its buffers sit in the menu's
+  on tape and leaves ~8.9 KB for the page. Its buffers sit in the menu's
   spare area (0x9000-0x9FFF), and its history and screen bookmarks in free
   memory under the machine stack (0x7580-0x7BFF): at the start it checks
   that BASIC ends below that and the stack is where `CLEAR 32767` puts it,
   and otherwise says so and goes back to the menu.
+- **The first screen early** (firmware 0.13): a page over 4 KB comes in two
+  parts. zx-vvv draws the first screen from the first 2 KB, then loads the
+  rest ("Loading" on the status line) and redraws only if the first screen
+  changed. Older firmware sends the page whole, as before.
 - **The Spectrum is the browser.** Everything 8TML-specific happens here:
   resolving links (`zx/url.asm`, RFC 3986), `index.8tml` for directories,
   dropping `#fragments`, asking for `text/8tml`, refusing `text/html` and
@@ -47,7 +51,7 @@ and B goes back to the screen you were on. Stylesheets (M7) work:
 | B | back: the previous page, at the screen you were on (about 10 pages) |
 | L | the page's links, numbered: 6/7 move, ENTER follows, N/M more, L back |
 | ? | help: the keys, and how full the page buffer is (the title row shows "?: help"; SYMBOL SHIFT + C) |
-| Q | back to the menu |
+| Q | back to the menu (it asks first: Y yes, any other key stays) |
 | SPACE | stop a load (the page stays) |
 
 Row 0 shows the page's title. Row 23 shows the address (or the focused

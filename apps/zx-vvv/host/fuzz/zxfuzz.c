@@ -20,6 +20,7 @@
  *   - asks the modem to load into memory outside the app's areas.
  *
  *   zxfuzz run   PAGE [--site SHEET] [--sheet SHEET] [--seed N] [-v]
+ *                [--split N]   (every page in two parts after N bytes; 0 never)
  *                [--keys KEYS --dump OUT.scr]   (a fixed key script: the modem
  *                never misbehaves, and the screen is saved when the keys run
  *                out; ~E ENTER, ~C CAPS+1, ~X CAPS+3, ~D CAPS+0, ~L ~R CAPS+5/8,
@@ -79,6 +80,10 @@ static char build_dir[512] = "build";
 static char rom_path[512];
 static int verbose;
 static const char *script;          /* --keys: the keys, in order */
+/* Leaving: Q, Y (zx-vvv asks first), EDIT (out of a field or the list). */
+#define OUT_KEY(n) ((n) % 3 == 0 ? 'q' : (n) % 3 == 1 ? 'y' : K_EDIT)
+static long split_at = -1;          /* --split N: every page in two parts
+                                     * after N page bytes (0: never) */
 static const char *dump_path;       /* --dump: the screen when they run out */
 static int dumped;
 static const char *req_path;        /* --requests: each request, as text */
@@ -390,10 +395,10 @@ static uint8_t next_key(void)
         }
         if (keys_sent > 4000)
             return 'q';
-        return (keys_sent & 1) ? 'q' : K_EDIT;       /* then out, as below */
+        return OUT_KEY(keys_sent);                   /* then out, as below */
     }
     if (keys_sent > MAX_KEYS)                        /* Q, or out of a field first */
-        return (keys_sent & 1) ? 'q' : K_EDIT;
+        return OUT_KEY(keys_sent);
     if (in_field) {
         k = field[rn(sizeof field)];
         if (rn(20) == 0)                             /* a long run of one key */
@@ -412,16 +417,63 @@ static uint8_t next_key(void)
  * at most DE bytes. */
 static uint8_t req_buf[4200];                        /* the last request */
 static unsigned req_len;
+/* M9d: the held-back rest of a page sent in two parts, until the next
+ * request that isn't http C (as the modem) */
+static uint8_t rest_data[70000];
+static unsigned rest_len;
+static int rest_valid, rest_flags, rest_status;
 
 static void modem_request(void)
 {
     uint16_t hl = cpu.hl, bc = cpu.bc;
 
-    if (hl < 0x5B00 || (unsigned)hl + bc > APP_END || bc > 4096 || bc < 5)  /* docs/link-protocol.md: 4096 */
+    if (hl < 0x5B00 || (unsigned)hl + bc > APP_END || bc > 4096 || bc < 2)  /* docs/link-protocol.md: 4096 */
         fail("link_request from %04X, %u bytes", hl, bc);
     req_len = bc < sizeof req_buf ? bc : sizeof req_buf - 1;
     memcpy(req_buf, mem + hl, req_len);
     req_buf[req_len] = 0;
+    if (!(req_len == 2 && req_buf[0] == 0x01 && req_buf[1] == 'C'))
+        rest_valid = 0;
+}
+
+/* http C: the rest of the page, or error 8 if the modem has none. */
+static void modem_rest(uint16_t ix, uint16_t room)
+{
+    int nc = 0, type = 0, flags = 1 | rest_flags;
+    unsigned n = rest_len;
+    const uint8_t *d = rest_data;
+
+    if (ix < APP_SPARE || (unsigned)ix + room > APP_END)
+        fail("link_receive into %04X, %u bytes", ix, room);
+    if (!rest_valid) {
+        type = 1;
+        d = (const uint8_t *)"\x08Page gone, reload";
+        n = 19;
+    }
+    rest_valid = 0;
+    if (!script && rn(10) == 0)                      /* trouble: tape error, BREAK, too long */
+        nc = 1 + rn(4);
+    if (!nc && n > room)
+        nc = 3;
+    if (nc) {
+        log_v("  rest: link error %d\n", nc);
+        cpu.a = (uint8_t)nc;
+        cpu.f &= ~Z80_CF;
+        return;
+    }
+    memcpy(mem + ix, d, n);
+    memset(mem + LINK_HEADER, 0, 10);
+    mem[LINK_HEADER + 0] = (uint8_t)type;
+    mem[LINK_HEADER + 1] = (uint8_t)flags;
+    mem[LINK_HEADER + 2] = (uint8_t)n;
+    mem[LINK_HEADER + 3] = (uint8_t)(n >> 8);
+    mem[LINK_HEADER + 7] = 1;
+    mem[LINK_HEADER + 8] = (uint8_t)rest_status;
+    mem[LINK_HEADER + 9] = (uint8_t)(rest_status >> 8);
+    log_v("  rest: type %d, %u bytes\n", type, n);
+    cpu.a = (uint8_t)type;
+    cpu.bc = (uint16_t)n;
+    cpu.f |= Z80_CF;
 }
 
 static void modem_reply(void)
@@ -435,8 +487,12 @@ static void modem_reply(void)
     char url[300];
 
     /* the request: 01 'G' flags max:2 url 0 accept 0 refuse, or a form's
-     * 01 'P' flags max:2 method url 0 accept 0 refuse 0 data */
-    unsigned at = 5;
+     * 01 'P' flags max:2 method url 0 accept 0 refuse 0 data, or 01 'C' */
+    unsigned at = 5, pre = 0;
+    if (req_len == 2 && req_buf[0] == 0x01 && req_buf[1] == 'C') {
+        modem_rest(ix, room);
+        return;
+    }
     if (req_len < 5 || req_buf[0] != 0x01 || (req_buf[1] != 'G' && req_buf[1] != 'P'))
         fail("link_receive without an http G or P request");
     if (req_buf[1] == 'P')
@@ -529,6 +585,7 @@ static void modem_reply(void)
         memcpy(data + n, is_sheet ? "text/plain" : "text/8tml", is_sheet ? 10 : 9);
         n += is_sheet ? 10 : 9;
         data[n++] = 0;
+        pre = n;
         if ((unsigned long)body_len > max) {         /* the modem cuts at max */
             body_len = max;
             flags |= 2;
@@ -537,6 +594,27 @@ static void modem_reply(void)
             body_len = (long)(sizeof data - n);
         memcpy(data + n, body, (size_t)body_len);
         n += (unsigned)body_len;
+        /* M9d: a long page in two parts (G flags bit 2). The modem splits
+         * after 2048 page bytes if over 4096; random splits here too. */
+        if ((req_buf[2] & 4) && type == 0) {
+            unsigned first = 0;
+            if (body_len > 4096)
+                first = pre + 2048;
+            if (split_at >= 0)
+                first = split_at > 0 && body_len > split_at ? pre + (unsigned)split_at : 0;
+            if (!script && body_len > 0 && rn(3) == 0)
+                first = pre + rn((unsigned)body_len);
+            if (first) {
+                rest_len = n - first;
+                memcpy(rest_data, data + first, rest_len);
+                rest_valid = 1;
+                rest_flags = flags & 2;
+                rest_status = status;
+                flags &= ~1;
+                n = first;
+                log_v("  first part %u bytes, %u held back\n", n, rest_len);
+            }
+        }
     }
     if (!nc && n > room)
         nc = 3;                                      /* LINK_ERR_TOO_LONG */
@@ -995,6 +1073,8 @@ int main(int argc, char **argv)
             sheet = argv[++i];
         else if (!strcmp(argv[i], "--keys") && i + 1 < argc)
             script = argv[++i];
+        else if (!strcmp(argv[i], "--split") && i + 1 < argc)
+            split_at = strtol(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--requests") && i + 1 < argc)
             req_path = argv[++i];
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc)

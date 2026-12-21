@@ -309,6 +309,8 @@ src_next:
 	ld	a,h
 	cp	b
 	jr	nz,.go
+	ld	a,1			; (M9d: the end was reached)
+	ld	(src_eof),a
 	scf
 	ret
 .go:
@@ -361,6 +363,15 @@ src_next:
 	inc	hl
 .done:
 	ld	(src_ptr),hl
+	ld	a,l
+	cp	c
+	jr	nz,.mid
+	ld	a,h
+	cp	b
+	jr	nz,.mid
+	ld	a,1			; read up to the end
+	ld	(src_eof),a
+.mid:
 	xor	a
 	ld	(de),a
 	ld	a,e

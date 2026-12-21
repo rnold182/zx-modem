@@ -12,6 +12,12 @@
  *    flags bit 1: one reply instead: body (type 0) whose data is
  *       [final url] 0 [content type] 0 [body], all within max. Every reply
  *       costs two tape blocks of ~2 s pilot each, so this saves two.
+ *    flags bit 2 (with bit 1, firmware 0.13): a long page comes in two
+ *       parts: the first (header bit 0 clear) is the strings and the first
+ *       PROG_FIRST bytes of the page; the client shows its first screen,
+ *       then asks for the rest with C. Only for pages over PROG_SPLIT.
+ * C: the rest of such a page: body (type 0, final). Any other request
+ *    (but system R) forgets it; then C gets error 8.
  * P: [flags][max lo][max hi][method][url] 0 [accept] 0 [refuse] 0 [data]
  *    sends a form (firmware 0.9): the data (already encoded by the client,
  *    application/x-www-form-urlencoded) goes after the address for method
@@ -27,8 +33,24 @@
 #include "translit.h"
 #include "link.h"
 
-enum { HTTP_FLAG_ASCII = 0x01, HTTP_FLAG_ONE = 0x02 };
-enum { ERR_NO_WIFI = 1, ERR_BAD_REQUEST = 7 };
+enum { HTTP_FLAG_ASCII = 0x01, HTTP_FLAG_ONE = 0x02, HTTP_FLAG_PROG = 0x04 };
+enum { ERR_NO_WIFI = 1, ERR_BAD_REQUEST = 7, ERR_NO_REST = 8 };
+/* A page is split only if the rest is worth the extra request (~1.5 s):
+ * the first part = the strings + PROG_FIRST bytes, enough for a screen. */
+enum { PROG_FIRST = 2048, PROG_SPLIT = 4096 };
+
+/* The held-back rest of a page: in the fetch buffer until the next request. */
+static struct {
+    const uint8_t *data;
+    size_t len;
+    uint16_t status, total;
+    uint8_t flags;
+} s_rest;
+
+void http_forget_rest(void)
+{
+    s_rest.data = NULL;
+}
 enum { METHOD_GET = 0, METHOD_POST = 1 };
 #define FORM_TYPE "application/x-www-form-urlencoded"
 
@@ -138,8 +160,21 @@ static void http_fetch(const uint8_t *a, size_t n, bool form)
         memcpy(body, info, ul + 1 + tl);
         body[pre - 1] = 0;
         len += pre;
-        link_send_ex(RESP_BODY, body, len, (uint16_t)res.status,
-                     len > 0xFFFF ? 0xFFFF : (uint16_t)len, res.truncated ? LINK_TRUNCATED : 0);
+        uint16_t total = len > 0xFFFF ? 0xFFFF : (uint16_t)len;
+        uint8_t cut = res.truncated ? LINK_TRUNCATED : 0;
+
+        if ((flags & HTTP_FLAG_PROG) && len - pre > PROG_SPLIT) {
+            size_t first = pre + PROG_FIRST;
+
+            s_rest.data = body + first;
+            s_rest.len = len - first;
+            s_rest.status = (uint16_t)res.status;
+            s_rest.total = total;
+            s_rest.flags = cut;
+            link_send_ex(RESP_BODY, body, first, (uint16_t)res.status, total, cut | LINK_MORE);
+            return;
+        }
+        link_send_ex(RESP_BODY, body, len, (uint16_t)res.status, total, cut);
         return;
     }
 
@@ -158,6 +193,14 @@ void svc_http(uint8_t cmd, const uint8_t *args, size_t nargs)
         http_fetch(args, nargs, false);
     else if (cmd == 'P')
         http_fetch(args, nargs, true);
+    else if (cmd == 'C' && s_rest.data) {
+        const uint8_t *d = s_rest.data;
+
+        s_rest.data = NULL;
+        link_send_ex(RESP_BODY, d, s_rest.len, s_rest.status, s_rest.total, s_rest.flags);
+    }
+    else if (cmd == 'C')
+        link_send_error_code(ERR_NO_REST, "Page gone, reload");
     else
         link_send_error("Unknown request");
 }

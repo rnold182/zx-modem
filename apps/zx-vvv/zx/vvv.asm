@@ -32,7 +32,8 @@ ADDR_ROW	equ	20		;   seen through two rows (64 cells)
 K_RIGHT		equ	9		; CAPS+8
 RXBUF_SIZE	equ	400		; url-info: final address, 0, type; or an error
 HTTP_ASCII	equ	0x01		; http G flags: UTF-8 -> ASCII,
-HTTP_ONE	equ	0x02		;   one reply: url 0 type 0 body
+HTTP_ONE	equ	0x02		;   one reply: url 0 type 0 body,
+HTTP_PROG	equ	0x04		;   a long page in two parts (M9d)
 SAVE_SIZE	equ	64		; page bytes an error reply may cover
 BORDCR		equ	23624		; system variable: border colour * 8
 STKEND		equ	23653		; system variable: the end of BASIC's memory
@@ -141,11 +142,8 @@ main_loop:
 	cp	'?'
 	jr	z,key_help
 	cp	'q'
-	jr	nz,main_loop
-	ld	a,(bordcr_save)		; back to the menu, with its border
-	ld	(BORDCR),a
-	ld	sp,(app_sp)
-	ret
+	jp	z,key_quit
+	jr	main_loop
 
 ; key_help: the keys, until any key; then the page again.
 key_help:
@@ -373,7 +371,8 @@ go_resolve:
 fetch_url:
 	call	status_loading
 	ld	hl,PAGE_MAX
-	call	send_get
+	ld	a,HTTP_ASCII|HTTP_ONE|HTTP_PROG
+	call	send_get_a
 	; fall through
 
 ; fetch_reply: the reply to a page request just sent (G, or a form's P).
@@ -479,19 +478,91 @@ fetch_reply:
 	ld	de,page_buf
 	add	hl,de
 	ld	(page_end),hl
+	xor	a
+	ld	(early),a
+	ld	(rest_err),a
+	ld	a,(link_header+1)	; bit 0: the whole page (or its last part)
+	rra
+	jr	c,.whole
+	; M9d: the first part of a long page (firmware 0.13). Its first screen
+	; is shown now, unless a stylesheet must be fetched first (the modem
+	; holds the rest only until the next request) or Back wants another.
+	ld	a,(nav)
+	cp	NAV_BACK
+	jr	z,.rest
+	call	styles_known
+	jr	nc,.rest
+	call	new_page
+	xor	a			; did screen 1 read up to the end of the
+	ld	(src_eof),a		;   part? then the rest may change it
+	call	show_page
+	ld	a,(src_eof)
+	inc	a
+	ld	(early),a		; 1 = screen 1 is final, 2 = maybe not
+	call	status_loading
+.rest:
+	ld	hl,'C'*256+0x01		; http C: the rest, after the first part
+	ld	(req),hl
+	ld	bc,2
+	ld	hl,req
+	call	link_request
+	ld	hl,APP_END
+	ld	de,(page_end)
+	or	a
+	sbc	hl,de
+	ex	de,hl			; DE = the room left
+	push	hl
+	pop	ix
+	call	link_receive
+	jr	nc,.rest_bad
+	cp	RESP_BODY
+	jr	nz,.rest_cut		; (an error lands after the page: harmless)
+	ld	hl,(page_len)
+	add	hl,bc
+	ld	(page_len),hl
+	ld	de,page_buf
+	add	hl,de
+	ld	(page_end),hl
+	ld	a,(link_header+1)
+	and	2			; cut by the modem
+	ld	(page_cut),a
+	jr	.whole
+.rest_bad:
+	ld	(rest_err),a		; LINK_ERR_*: said after the page is shown
+.rest_cut:
+	ld	a,2			; what came is shown, as a cut page
+	ld	(page_cut),a
+.whole:
+	xor	a
+	ld	(sheet_new),a
 	call	styles_fetch		; site.8ss (once per site), the page's sheet
 	call	new_page
+	ld	a,(early)		; screen 1 already shown and final: only
+	dec	a			;   the status line changes
+	jr	nz,.back
+	ld	a,(sheet_new)
+	or	a
+	jr	nz,.show
+	call	show_status
+	jr	.shown
+.back:
 	ld	a,(nav)			; back: to the screen we were on
 	cp	NAV_BACK
-	jp	nz,show_page
+	jr	nz,.show
 	ld	hl,(back_screen)
 	ld	de,(screens)
 	or	a
 	sbc	hl,de
-	jp	nc,show_page
+	jr	nc,.show
 	add	hl,de
 	ld	(page_no),hl
-	jp	show_page
+.show:
+	call	show_page
+.shown:
+	ld	a,(rest_err)		; the rest never came
+	or	a
+	ret	z
+	jp	link_failed
 .failed:				; no reply, a tape error or SPACE: the page
 	push	af			; stays if its first bytes are untouched
 	ld	hl,page_buf
@@ -530,11 +601,12 @@ page_restore:
 ; send_get: ask the http service for url_out (one reply), at most HL
 ; bytes back; Accept text/8tml, HTML and media refused.
 send_get:
+	ld	a,HTTP_ASCII|HTTP_ONE
+send_get_a:				; (A = the flags)
+	ld	(req+2),a
 	ld	(req+3),hl
 	ld	hl,'G'*256+0x01		; http service, G (req isn't loaded:
 	ld	(req),hl		;   it is in the spare area)
-	ld	a,HTTP_ASCII|HTTP_ONE
-	ld	(req+2),a
 	ld	de,req_url
 	ld	hl,url_out
 	call	u_strcpy
@@ -552,6 +624,22 @@ send_get:
 	ld	c,l
 	ld	hl,req
 	jp	link_request
+
+; key_quit: Q asks first, so a stray Q keeps the page.
+key_quit:
+	ld	hl,s_quit
+	call	status_error
+	call	wait_key
+	or	0x20			; (y or Y)
+	cp	'y'
+	jr	z,.quit
+	call	show_status		; no: the status line back
+	jp	main_loop
+.quit:
+	ld	a,(bordcr_save)		; back to the menu, with its border
+	ld	(BORDCR),a
+	ld	sp,(app_sp)
+	ret
 
 ; link_failed: no answer (A = LINK_ERR_*); the page stays.
 link_failed:
@@ -1397,6 +1485,26 @@ styles_fetch:
 	ld	(ps_valid),a
 	ret
 
+; styles_known: carry if styles_fetch would fetch nothing for the page.
+styles_known:
+	call	parse_header
+	call	site_key
+	ld	a,(skey)
+	or	a
+	jr	z,.page
+	call	site_find
+	jr	c,.page
+	ld	hl,cur_url		; (styles_fetch skips a site.8ss that
+	ld	de,s_site8ss		;   doesn't resolve)
+	call	url_resolve
+	or	a
+	ret	z			; site.8ss to fetch (no carry)
+.page:
+	call	page_sheet_url
+	ccf
+	ret	c			; no style: sheet
+	jp	page_sheet_known
+
 ; styles_apply: the cascade for the page: its header, its site's sheet and
 ; its own sheet, as far as they are known.
 styles_apply:
@@ -1473,6 +1581,8 @@ page_sheet_known:
 ; reply came at all (SPACE or a tape error), so it shouldn't be kept.
 sheet_get:
 	ld	(sg_part),bc
+	ld	a,1			; (the page may look different now)
+	ld	(sheet_new),a
 	call	status_loading
 	ld	hl,SHEET_MAX
 	call	send_get
@@ -1781,6 +1891,7 @@ s_loading:	db	"Loading ",0
 s_server:	db	"Server says HTTP ",0
 s_cut:		db	"Page cut: too long",0
 s_stopped:	db	"Stopped",0
+s_quit:		db	"Back to the menu? Y yes, N no",0
 s_noreply:	db	"No reply from the modem",0
 s_loaderr:	db	"Load error: R loads it again",0
 s_badreply:	db	"Unexpected reply",0
@@ -1814,6 +1925,10 @@ find_no:	dw	0
 list_first:	dw	0
 list_sel:	dw	0
 nav:		db	0			; NAV_NEW, NAV_RELOAD, NAV_BACK
+early:		db	0			; M9d: screen 1 shown before the rest
+rest_err:	db	0			; M9d: the rest didn't come (LINK_ERR_*)
+sheet_new:	db	0			; a stylesheet was fetched
+src_eof:	db	0			; src_next reached page_end
 back_screen:	dw	0
 hist_top:	dw	0
 hist_len:	dw	0

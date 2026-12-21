@@ -16,6 +16,7 @@ public class FuseCtl {
  [StructLayout(LayoutKind.Sequential)] public struct P { public int X,Y; }
  [StructLayout(LayoutKind.Sequential)] public struct WP { public int len, flags, show; public P min, max; public R normal; }
  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+ [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint f);
  [DllImport("user32.dll")] public static extern bool SetWindowPlacement(IntPtr h, ref WP p);
  [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr h, ref WP p);
@@ -91,7 +92,11 @@ function Save-FuseScreen($path) {
     $b = New-Object System.Drawing.Bitmap ($r.Ri - $r.L), ($r.B - $r.T)
     $g = [System.Drawing.Graphics]::FromImage($b); $dc = $g.GetHdc()
     [FuseCtl]::PrintWindow($h, $dc, 2) | Out-Null; $g.ReleaseHdc($dc)
-    $c = $b.Clone((New-Object System.Drawing.Rectangle 8, 50, 640, 480), $b.PixelFormat)
+    # The display is at the top left of the client area. Where that is in
+    # the window depends on Windows' frame and menu bar sizes (it moved from
+    # 8,50 to 8,51 once), so ask instead of assuming.
+    $p = New-Object FuseCtl+P; [FuseCtl]::ClientToScreen($h, [ref]$p) | Out-Null
+    $c = $b.Clone((New-Object System.Drawing.Rectangle ($p.X - $r.L), ($p.Y - $r.T), 640, 480), $b.PixelFormat)
     $c.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
     $c.Dispose(); $g.Dispose(); $b.Dispose()     # GDI runs out on long runs otherwise
 }

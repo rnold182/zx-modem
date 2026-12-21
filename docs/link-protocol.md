@@ -331,7 +331,7 @@ take, what to ask for and what an address means stay the client's decisions.
 | Cmd | Args | Reply |
 |---|---|---|
 | `G` | `[flags] [max:2 LE] [url] 0 [accept] 0 [refuse]` | `url-info` (type 3), then `body` (type 0); or `error` |
-| `C` | `[chunk]` | *(planned)* the last body again, from chunk n |
+| `C` | none | the rest of a page sent in two parts (firmware 0.13): `body` (type 0) |
 | `P` | `[flags] [max:2 LE] [method] [url] 0 [accept] 0 [refuse] 0 [data]` | as `G` (firmware 0.9) |
 
 **`G` arguments:**
@@ -340,7 +340,12 @@ take, what to ask for and what an address means stay the client's decisions.
   (`components/translit`). Bit 1 = **one reply** (firmware 0.7+): a single
   `body` (type 0) whose data is `[final url] 0 [content type] 0 [body]`,
   instead of `url-info` then `body`. It saves two tape blocks (about 4 s
-  of pilot); `max` then covers all of it. Other bits 0.
+  of pilot); `max` then covers all of it. Bit 2 (with bit 1) = **two
+  parts** (firmware 0.13): a page whose body is over 4096 bytes comes as a
+  first `body` with the strings and the first 2048 page bytes, its header
+  flag bit 0 (final) **clear**; the client can show what it has, then asks
+  for the rest with `C`. A shorter page comes whole, as without the bit,
+  and older firmware ignores it. Other bits 0.
 - `max`: the most body bytes the client takes; a longer body is cut (header
   flag bit 1).
 - `url`: an absolute `http://` or `https://` address, sent as it is. The
@@ -361,6 +366,13 @@ and `refuse` as for `G`, plus:
 - `data`: the rest of the request, sent as it is (the client has encoded
   it: `name=value` pairs joined with `&`, space as `+`, other bytes as
   `%XX`). It may be empty.
+
+**`C`** (firmware 0.13): the rest of the page whose first part the last
+`G` or `P` sent: one `body` (type 0, final) with the bytes after the first
+part, the same HTTP status and the cut flag (bit 1) of the whole page. The
+modem keeps the rest only until the next request: any other request but
+system `R` forgets it, and `C` then gets error 8. So a client that wants
+anything else first (zx-vvv's stylesheets) asks for the rest before it.
 
 The replies are `G`'s. After a POST, a 301, 302 or 303 redirect is
 followed with GET, as browsers do (firmware 0.9; 8TML 1 names only 303);
@@ -390,6 +402,7 @@ short ASCII message:
 | 5 | `Too many redirects` | more than 5 in a row |
 | 6 | the content type | refused by `refuse` |
 | 7 | `Bad request` | arguments missing |
+| 8 | `Page gone, reload` | `C` with no page part kept (firmware 0.13) |
 
 For code 6 the header's `http_status` is the status the server answered
 with (firmware 0.8 on; 0 before): a client can tell "this server sent an

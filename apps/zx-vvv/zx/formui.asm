@@ -169,7 +169,7 @@ fu_submit:
 	ld	a,'P'
 	ld	(de),a
 	inc	de
-	ld	a,HTTP_ASCII|HTTP_ONE
+	ld	a,HTTP_ASCII|HTTP_ONE|HTTP_PROG
 	ld	(de),a
 	inc	de
 	ld	a,PAGE_MAX & 0xFF

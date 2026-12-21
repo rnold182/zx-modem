@@ -131,7 +131,8 @@ void link_send_ex(uint8_t type, const uint8_t *data, size_t len,
         size_t n = len - off > chunk ? chunk : len - off;
         size_t total = field45;
         uint8_t hdr[10] = {
-            type, (uint8_t)((off + n == len ? FINAL : 0) | flags),
+            type, (uint8_t)((off + n == len && !(flags & LINK_MORE) ? FINAL : 0)
+                            | (flags & ~LINK_MORE)),
             (uint8_t)n, (uint8_t)(n >> 8),
             (uint8_t)total, (uint8_t)(total >> 8),
             idx, PROTO_VERSION,
@@ -430,6 +431,8 @@ static void handle_request(const uint8_t *blk, size_t len)
     ESP_LOGI(TAG, "request: service %u, command '%c', %u byte(s) of arguments%s",
              svc, cmd >= 32 && cmd < 127 ? cmd : '?', (unsigned)nargs,
              blk[0] == 0x81 ? ", fast reply" : "");
+    if (!(svc == SVC_HTTP && cmd == 'C') && !(svc == SVC_SYSTEM && cmd == 'R'))
+        http_forget_rest();                 /* the fetch buffer is reused */
     if (svc == SVC_BASIC && cmd == 'F')
         reply_basic_fetch(args, nargs);
     else if (svc == SVC_HTTP)

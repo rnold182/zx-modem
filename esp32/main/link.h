@@ -37,6 +37,8 @@ enum { RESP_BODY = 0, RESP_ERROR = 1, RESP_URLINFO = 3, RESP_NETLIST = 4, RESP_W
        RESP_OVERLAY = 6, RESP_INFO = 7, RESP_TAPE = 8,
        RESP_ZXDB_LIST = 9, RESP_ZXDB_ENTRY = 10, RESP_SNAP = 11 };
 enum { LINK_TRUNCATED = 0x02 };     /* header flag: the modem cut the data */
+enum { LINK_MORE = 0x80 };          /* link_send_ex only: not the final part
+                                     * (header bit 0 stays clear; not sent) */
 
 /* One response, in chunks of up to 1024 bytes. field45 = header bytes 4-5
  * (the total length, or an app's load address); flags are ORed in. */
@@ -54,6 +56,8 @@ void link_send_error_http(uint8_t code, const char *msg, uint16_t http);
 
 /* The http service (svc_http.c). */
 void svc_http(uint8_t cmd, const uint8_t *args, size_t nargs);
+/* Forget a page's held-back rest (any request but http C and system R). */
+void http_forget_rest(void);
 
 /* The tape service (svc_tape.c); paused = stopped at a "stop the tape"
  * point, resume (link task only) goes on. */
