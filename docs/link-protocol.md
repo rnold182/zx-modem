@@ -244,7 +244,7 @@ planned until tape errors show up in use)*.
 | 14 | 1 | hour 0-23 (local time) |
 | 15 | 1 | minute |
 | 16 | 1 | second |
-| 17 | 1 | day of week, 0 = Sunday |
+| 17 | 1 | bits 0-2: day of week, 0 = Sunday; bit 7: connected at low transmit power (firmware 0.15) |
 | 18 | 1 | SSID length n (0-32) |
 | 19 | n | SSID, printable ASCII (other bytes become `?`) |
 | 19+n | 1 | number of apps *(firmware 0.6+)* |

@@ -197,7 +197,7 @@ static void reply_info(void)
     d[14] = (uint8_t)st.local.tm_hour;
     d[15] = (uint8_t)st.local.tm_min;
     d[16] = (uint8_t)st.local.tm_sec;
-    d[17] = (uint8_t)st.local.tm_wday;
+    d[17] = (uint8_t)(st.local.tm_wday | (st.low_power ? 0x80 : 0));
     n = strlen(st.ssid);
     d[18] = (uint8_t)n;
     for (size_t i = 0; i < n; i++)          /* the Spectrum only shows ASCII */

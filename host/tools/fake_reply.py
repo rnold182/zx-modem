@@ -8,6 +8,7 @@ Usage: python fake_reply.py in.tap out.tap REPLY [REPLY ...]
 REPLY is one of:
   info[:SSID]          system V reply, Wi-Fi connected, clock set, the
                        firmware's app list
+  info-lowpower        as info, at low transmit power, 10 s before a new minute
   info-noapps          system V reply without an app list (firmware < 0.6)
   info-nowifi          system V reply, no network set, clock not set
   overlay:FILE         system O reply: FILE loaded at 0xA000
@@ -59,10 +60,10 @@ def response(rtype, data, field45=None, http=0, chunk=0xFFFF):
 APPS = [(2, 1, 1, 'zx-vvv'), (3, 1, 0, 'Tape Loader (LAN)'), (1, 1, 1, 'Wi-Fi Setup')]
 
 
-def info(ssid, wifi=2, clock=True, apps=True):
+def info(ssid, wifi=2, clock=True, apps=True, low=False):
     d = bytes([0, 6, 1, wifi]) + (bytes([192, 168, 1, 42]) if wifi == 2 else bytes(4))
     d += bytes([(-58) & 0xFF if wifi == 2 else 0, 1 if clock else 0])
-    d += struct.pack('<H', 2026) + bytes([11, 18, 21, 42, 5, 3])
+    d += struct.pack('<H', 2026) + bytes([11, 18, 21, 42, 50 if low else 5, 0x83 if low else 3])
     s = ssid.encode('ascii')[:32]
     d += bytes([len(s)]) + s
     if apps:
@@ -76,6 +77,8 @@ def reply(spec):
     kind, _, arg = spec.partition(':')
     if kind == 'info':
         return response(7, info(arg or 'HomeNet'))
+    if kind == 'info-lowpower':
+        return response(7, info(arg or 'HomeNet', low=True))
     if kind == 'info-noapps':
         return response(7, info(arg or 'HomeNet', apps=False))
     if kind == 'info-nowifi':

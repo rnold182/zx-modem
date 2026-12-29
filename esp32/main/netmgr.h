@@ -17,6 +17,7 @@ typedef struct {
     net_state_t state;
     uint8_t ip[4];
     int8_t rssi;
+    bool low_power;         /* connected at the low transmit power */
     char ssid[33];          /* the network in use or being tried */
     bool clock_valid;
     struct tm local;        /* local time, valid if clock_valid */

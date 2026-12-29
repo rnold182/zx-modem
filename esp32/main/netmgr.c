@@ -390,6 +390,7 @@ void netmgr_status(net_status_t *st)
     if (st->state != NET_NOT_SET_UP)
         strncpy(st->ssid, s_cur[0] ? s_cur : s_saved[0].ssid, sizeof st->ssid - 1);
     if (st->state == NET_CONNECTED) {
+        st->low_power = s_tx_low;
         memcpy(st->ip, &s_ip.ip.addr, 4);   /* lwIP keeps it first-octet-first */
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
             st->rssi = ap.rssi;

@@ -47,6 +47,7 @@ I_DAY		equ	13
 I_HOUR		equ	14
 I_MIN		equ	15
 I_SEC		equ	16
+I_WDAY		equ	17		; bit 7: transmitting at low power
 I_SSID_LEN	equ	18
 I_SSID		equ	19
 INFO_FIXED	equ	19
@@ -478,6 +479,8 @@ draw_time:
 	ld	b,STATUS_ROW+1
 	ld	c,16
 	call	scr_at
+	ld	a,A_STATUS		; tick_clock comes with any colour set
+	ld	(scr_attr),a
 	ld	hl,(info+I_YEAR)
 	call	scr_year
 	ld	a,'-'
@@ -878,6 +881,10 @@ show_info:
 	ld	hl,s_w2
 .w:
 	call	scr_print
+	ld	a,(info+I_WDAY)
+	rla				; bit 7: low transmit power
+	ld	hl,s_lowpower
+	call	c,scr_print
 
 	ld	b,9
 	call	at_row
@@ -964,16 +971,17 @@ s_noreply_long:	db	"No reply from the modem.",0
 s_notsetup:	db	"WiFi: not set up",0
 s_connecting:	db	"WiFi: connecting...",0
 s_wifi:		db	"WiFi: ",0
-s_l_fw:		db	"Firmware   ",0
-s_l_proto:	db	"Protocol   ",0
-s_l_wifi:	db	"Wi-Fi      ",0
-s_l_net:	db	"Network    ",0
-s_l_ip:		db	"IP address ",0
-s_l_signal:	db	"Signal     ",0
-s_l_clock:	db	"Clock      ",0
+s_l_fw:		db	"Firmware  ",0
+s_l_proto:	db	"Protocol  ",0
+s_l_wifi:	db	"Wi-Fi     ",0
+s_l_net:	db	"Network   ",0
+s_l_ip:		db	"IP addr   ",0
+s_l_signal:	db	"Signal    ",0
+s_l_clock:	db	"Clock     ",0
 s_w0:		db	"not set up",0
 s_w1:		db	"connecting",0
 s_w2:		db	"connected",0
+s_lowpower:	db	" (low power)",0	; ends in the last column
 s_dbm:		db	" dBm",0
 s_clk_set:	db	"set by NTP",0
 s_clk_unset:	db	"not set yet",0
