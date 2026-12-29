@@ -31,6 +31,11 @@
 #define TRY_TIMEOUT_MS  15000       /* one connection attempt */
 #define RETRY_MS        10000       /* nothing in range: scan again after */
 
+/* Transmit power, in 0.25 dBm. Some boards (seen on an ESP32-S3 SuperMini) hear
+ * the router but aren't understood at full power, and join fine at the low one. */
+#define TX_FULL         80          /* 20 dBm */
+#define TX_LOW          34          /* 8.5 dBm */
+
 #define BIT_GOT_IP      BIT0
 #define BIT_FAILED      BIT1
 
@@ -51,6 +56,7 @@ static bool s_saved_in_ram_only;            /* the menuconfig network */
 static volatile bool s_trying;              /* try_connect owns the events */
 static volatile int s_reason;               /* last disconnect reason */
 static volatile bool s_associated;          /* joined the AP (IP may follow) */
+static bool s_tx_low;                       /* transmitting at TX_LOW */
 static EventGroupHandle_t s_events;
 static SemaphoreHandle_t s_lock;
 static TaskHandle_t s_connector;
@@ -204,8 +210,24 @@ static void disconnect_quietly(void)
     s_trying = false;
 }
 
-/* One attempt. True once there is an IP address. */
-static bool try_connect(const char *ssid, const char *pass)
+static void set_tx_low(bool low)
+{
+    esp_err_t err = esp_wifi_set_max_tx_power(low ? TX_LOW : TX_FULL);
+
+    if (err != ESP_OK)
+        ESP_LOGW(TAG, "transmit power not set: %s", esp_err_to_name(err));
+    s_tx_low = low;
+}
+
+/* The router never answered us: no word yet on whether the password is right. */
+static bool no_answer(int reason)
+{
+    return reason == WIFI_REASON_AUTH_EXPIRE || reason == WIFI_REASON_DISASSOC_DUE_TO_INACTIVITY ||
+           reason == WIFI_REASON_CONNECTION_FAIL;
+}
+
+/* One attempt. True once there is an IP address; if not, s_reason says why. */
+static bool attempt(const char *ssid, const char *pass)
 {
     EventBits_t bits;
 
@@ -223,11 +245,32 @@ static bool try_connect(const char *ssid, const char *pass)
     bits = xEventGroupWaitBits(s_events, BIT_GOT_IP | BIT_FAILED, pdTRUE, pdFALSE,
                                pdMS_TO_TICKS(TRY_TIMEOUT_MS));
     if (!(bits & BIT_GOT_IP)) {
+        int reason = s_reason;
         esp_wifi_disconnect();
         vTaskDelay(pdMS_TO_TICKS(200));
+        if (bits & BIT_FAILED)
+            s_reason = reason;              /* not the one from our own disconnect */
     }
     s_trying = false;
     return bits & BIT_GOT_IP;
+}
+
+/* Connect; when the router doesn't answer, once more at the other transmit
+ * power. The one that works stays, so a good board always uses full power. */
+static bool try_connect(const char *ssid, const char *pass)
+{
+    if (attempt(ssid, pass))
+        return true;
+    if (s_associated || !no_answer(s_reason))
+        return false;
+    ESP_LOGW(TAG, "no answer (reason %d), trying at %s power", s_reason,
+             s_tx_low ? "full" : "low");
+    set_tx_low(!s_tx_low);
+    if (attempt(ssid, pass))
+        return true;
+    if (s_tx_low)
+        set_tx_low(false);
+    return false;
 }
 
 /* Raw scan into recs; returns the count or -1. */
@@ -430,6 +473,9 @@ static const char *reason_text(int reason, bool associated)
 {
     switch (reason) {
     case WIFI_REASON_AUTH_EXPIRE:
+    case WIFI_REASON_DISASSOC_DUE_TO_INACTIVITY:
+    case WIFI_REASON_CONNECTION_FAIL:
+        return "No answer from router";
     case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
     case WIFI_REASON_AUTH_FAIL:
     case WIFI_REASON_HANDSHAKE_TIMEOUT:

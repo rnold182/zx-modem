@@ -273,7 +273,7 @@ open network, and for a saved network (the modem uses the saved one). A join
 takes up to ~15 s (the client waits in `LD-BYTES`). On success the network is
 saved (up to 5, most recently used first) and the reply is `wifi` (type 5)
 with data `[ip0][ip1][ip2][ip3]`. On failure the reply is `error` with one
-of `Wrong password`, `Network not found`, `No IP address`,
+of `Wrong password`, `No answer from router` (firmware 0.14), `Network not found`, `No IP address`,
 `Could not connect`, `Scan again`, and the modem goes back to its saved
 networks.
 

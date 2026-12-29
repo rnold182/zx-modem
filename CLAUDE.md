@@ -612,7 +612,7 @@ The ESP32 detects the end of the block from the following silence, so no length 
 |---|---|---|
 | `V` | none | `info`: modem firmware version, protocol version, Wi-Fi state (0 = not configured, 1 = connecting, 2 = connected), IP address |
 | `L` | none | Scan for networks. `netlist` (type 4) = records `[rssi:1 signed][auth:1][len:1][ssid…]`, at most 20, strongest first. SSIDs are transliterated for display; **the ESP32 keeps the raw SSIDs and the list order.** |
-| `J` | `index \0 password`, or `0xFF ssid \0 password` for a hidden network | Join. The ESP32 tries to connect (2–8 s; the Spectrum waits in LD-BYTES). Reply: `wifi` (type 5: connected + IP; credentials saved to NVS only after success), or `error` with the reason ("Wrong password", "Network not found", "No IP address"). |
+| `J` | `index \0 password`, or `0xFF ssid \0 password` for a hidden network | Join. The ESP32 tries to connect (2–8 s; the Spectrum waits in LD-BYTES). Reply: `wifi` (type 5: connected + IP; credentials saved to NVS only after success), or `error` with the reason ("Wrong password", "No answer from router", "Network not found", "No IP address"). When the router doesn't answer, the modem tries once more at the other transmit power (20 or 8.5 dBm; firmware 0.14: some SuperMini boards aren't understood at full power). |
 | `O` | overlay id | Send a code overlay (type 6) for the caller to load at the address in the header. Id 1 = the Wi-Fi setup screen. |
 
 **HTTP service (`0x01`)** (authoritative: `docs/link-protocol.md` §6.4; firmware 0.9)
